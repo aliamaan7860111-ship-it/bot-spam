@@ -204,3 +204,14 @@ def test_a_bot_message_is_not_an_agent_reply(monkeypatch):
     p = srv.wc_to_old_payload(_event(kind="message.outgoing", actor={"type": "bot", "name": "Confirm bot"}))
     asyncio.run(srv.handle_outgoing(None, p))
     assert stamped == []
+
+
+def test_old_outgoing_is_stale_only_on_the_new_platform(monkeypatch):
+    monkeypatch.setattr(srv, "WC_WEBHOOK_SECRET", "whsec_x")
+    monkeypatch.setattr(srv.wc, "API_BASE", "https://api.whatchimp.com/api/v1/whatsapp")
+    assert srv.old_outgoing_is_stale()
+    monkeypatch.setattr(srv.wc, "API_BASE", "https://app.whatchimp.com/api/v1/whatsapp")
+    assert not srv.old_outgoing_is_stale()
+    monkeypatch.setattr(srv, "WC_WEBHOOK_SECRET", "")
+    monkeypatch.setattr(srv.wc, "API_BASE", "https://api.whatchimp.com/api/v1/whatsapp")
+    assert not srv.old_outgoing_is_stale()

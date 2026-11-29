@@ -666,6 +666,11 @@ async def handle_wc_event(client: httpx.AsyncClient, rr: RoundRobin, event: dict
         await handle_outgoing(client, payload)
 
 
+def old_outgoing_is_stale() -> bool:
+    """True once the senders run on the new platform and its events reach /wc/events."""
+    return bool(WC_WEBHOOK_SECRET) and "app.whatchimp.com" not in wc.API_BASE
+
+
 def match_roster_by_name(roster: list, name: str):
     """The roster member a new-platform actor name belongs to (first name is enough)."""
     n = (name or "").strip().lower()
@@ -799,6 +804,11 @@ async def handle_connection(
             asyncio.create_task(tee_to_rescue(http_client, "in", payload))
             await handle_incoming(http_client, rr, payload)
         elif path_only == "/rpgrq/outgoing":
+            # On the new platform the old webhook's reply can't be resolved (it
+            # needs a conversation lookup on the old host), and handling it would
+            # mark the message seen so the new event naming the agent is dropped.
+            if old_outgoing_is_stale():
+                return
             asyncio.create_task(tee_to_rescue(http_client, "out", payload))
             await handle_outgoing(http_client, payload)
         else:
