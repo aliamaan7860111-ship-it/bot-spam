@@ -19,11 +19,16 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 log = logging.getLogger("rpgrq.whatchimp")
 
-WHATCHIMP_API_TOKEN = os.getenv("WHATCHIMP_API_TOKEN", "").strip()
+# Leads look up conversations and assign agents where the agents work. While the
+# new workspace is in shadow mode (until the 2026-11-30 switch) that is still the
+# old platform, so WHATCHIMP_LEADS_API_TOKEN / WHATCHIMP_LEADS_BASE_URL can point
+# these two calls at it while every sender has moved. Remove both at the switch.
+WHATCHIMP_API_TOKEN = (os.getenv("WHATCHIMP_LEADS_API_TOKEN") or os.getenv("WHATCHIMP_API_TOKEN", "")).strip()
 # WhatChimp moved platforms; the old host stops on 2026-11-30. The host is one
 # setting, WHATCHIMP_BASE_URL (e.g. https://api.whatchimp.com/api/v1), switched
 # together with the new WHATCHIMP_API_TOKEN (a "Key for old platform code").
-API_BASE = os.getenv("WHATCHIMP_BASE_URL", "https://app.whatchimp.com/api/v1").rstrip("/") + "/whatsapp"
+API_BASE = (os.getenv("WHATCHIMP_LEADS_BASE_URL")
+            or os.getenv("WHATCHIMP_BASE_URL", "https://app.whatchimp.com/api/v1")).rstrip("/") + "/whatsapp"
 
 # ────────────────────────────────────────────────────────────
 # Brand / phone_number_id mapping
