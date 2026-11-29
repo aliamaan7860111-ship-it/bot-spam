@@ -88,6 +88,13 @@ POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "30"))
 # Pilot scope for the "Pay By Link" flow: order-id prefixes whose Shopify
 # stores have the "Pay By Link" manual payment method enabled. Amara only for now.
 PAY_LINK_BRANDS = {b.strip() for b in os.getenv("PAY_LINK_BRANDS", "AM").split(",") if b.strip()}
+# Stores whose Thank you page has the "Get my payment link on WhatsApp" button
+# (2026-11-29). Their Pay By Link customers message us, so the bot sends them
+# nothing: the order goes to Confirmation Blocked saying why, and the team
+# sends the link from the CRM's Payment links page.
+PAY_LINK_VIA_BUTTON = {b.strip() for b in os.getenv("PAY_LINK_VIA_BUTTON", "").split(",") if b.strip()}
+PAY_LINK_BUTTON_REASON = ("Pay By Link: the customer was shown a WhatsApp button to ask for the "
+                          "payment link - send it from Payment links when they message")
 
 
 # Orders whose pay-by-link can never succeed, so the poller stops reconsidering
@@ -348,6 +355,12 @@ async def _send_all(new_orders: list[dict]) -> int:
         # "Pay By Link" orders (pilot: PAY_LINK_BRANDS) get a Stripe payment
         # link instead of the COD confirmation template.
         pay_link = _is_pay_by_link(order.get("payment")) and prefix in PAY_LINK_BRANDS
+
+        if _is_pay_by_link(order.get("payment")) and prefix in PAY_LINK_VIA_BUTTON:
+            log.info("confirm: %s is Pay By Link on a button store - nothing sent", order_id)
+            if grq_id:
+                grq.block_confirmation(grq_id, PAY_LINK_BUTTON_REASON)
+            continue
 
         # A store with no WhatsApp number yet (Al Dana, AD, since 2026-11-20)
         # can never be sent a confirmation. Retrying it every poll raised an

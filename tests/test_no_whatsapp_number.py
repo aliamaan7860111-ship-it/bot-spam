@@ -25,7 +25,7 @@ def test_an_al_dana_order_is_blocked_once_and_nothing_is_sent(monkeypatch, caplo
     blocked, sent = [], []
     monkeypatch.setattr(bot.grq, "block_confirmation", lambda oid, reason: blocked.append((oid, reason)) or True)
     monkeypatch.setattr(bot.wc, "send_template_message", lambda **k: sent.append(k) or True)
-    monkeypatch.setattr(bot.asyncio, "sleep", lambda s: asyncio.sleep(0))
+    monkeypatch.setattr(bot.asyncio, "sleep", lambda s, _real=asyncio.sleep: _real(0))
     order = {"order_id": "AD1005", "phone": "+971500000000", "grq_os_order_id": "g-1",
              "brand_name": "Al Dana", "payment": "Cash on Delivery"}
     with caplog.at_level(logging.WARNING):
@@ -33,3 +33,30 @@ def test_an_al_dana_order_is_blocked_once_and_nothing_is_sent(monkeypatch, caplo
     assert n == 0 and sent == []
     assert blocked == [("g-1", "Al Dana has no WhatsApp number set up yet - confirm this order by hand")]
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_pay_by_link_on_a_button_store_sends_nothing_and_is_blocked(monkeypatch):
+    blocked, sent, links = [], [], []
+    monkeypatch.setattr(bot, "PAY_LINK_VIA_BUTTON", {"JW"})
+    monkeypatch.setattr(bot.grq, "block_confirmation", lambda oid, reason: blocked.append((oid, reason)) or True)
+    monkeypatch.setattr(bot.wc, "send_template_message", lambda **k: sent.append(k) or True)
+    monkeypatch.setattr(bot, "_send_pay_link", lambda o: links.append(o) or True)
+    monkeypatch.setattr(bot.asyncio, "sleep", lambda s, _real=asyncio.sleep: _real(0))
+    order = {"order_id": "JW1050", "phone": "+971500000000", "grq_os_order_id": "g-2",
+             "brand_name": "Jewara", "payment": "Pay By Link"}
+    assert asyncio.run(bot._send_all([order])) == 0
+    assert sent == [] and links == []
+    assert blocked == [("g-2", bot.PAY_LINK_BUTTON_REASON)]
+
+
+def test_cod_on_a_button_store_is_still_confirmed(monkeypatch):
+    blocked, sent = [], []
+    monkeypatch.setattr(bot, "PAY_LINK_VIA_BUTTON", {"JW"})
+    monkeypatch.setattr(bot.grq, "block_confirmation", lambda oid, reason: blocked.append(oid) or True)
+    monkeypatch.setattr(bot.wc, "send_template_message", lambda **k: sent.append(k) or True)
+    monkeypatch.setattr(bot, "_mark_sent", lambda o: None)
+    monkeypatch.setattr(bot.asyncio, "sleep", lambda s, _real=asyncio.sleep: _real(0))
+    order = {"order_id": "JW1051", "phone": "+971500000000", "grq_os_order_id": "g-3",
+             "brand_name": "Jewara", "payment": "Cash on Delivery (COD)"}
+    assert asyncio.run(bot._send_all([order])) == 1
+    assert len(sent) == 1 and blocked == []
