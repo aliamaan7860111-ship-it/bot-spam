@@ -54,7 +54,10 @@ FIRE_WINDOW_S = float(os.getenv("RESCUE_FIRE_WINDOW_MINUTES", "45")) * 60
 MAX_AGE_S = FIRE_AFTER_S + FIRE_WINDOW_S
 
 WHATCHIMP_API_TOKEN = os.getenv("WHATCHIMP_API_TOKEN", "")
-API_BASE = "https://app.whatchimp.com/api/v1/whatsapp"
+# WhatChimp moved platforms; the old host stops on 2026-11-30. The host is one
+# setting, WHATCHIMP_BASE_URL (e.g. https://api.whatchimp.com/api/v1), switched
+# together with the new WHATCHIMP_API_TOKEN (a "Key for old platform code").
+API_BASE = os.getenv("WHATCHIMP_BASE_URL", "https://app.whatchimp.com/api/v1").rstrip("/") + "/whatsapp"
 
 # 24h window rescue routing. Key = whatsapp_bot_id (the stable per-brand ID in
 # webhook payloads — same source of truth as rpgrq_whatchimp.WHATCHIMP_BOT_ID_TO_BRAND).

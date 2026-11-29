@@ -18,7 +18,10 @@ log.setLevel(logging.INFO)
 # Config from .env
 WHATCHIMP_API_TOKEN = os.getenv("WHATCHIMP_API_TOKEN", "")
 
-API_BASE = "https://app.whatchimp.com/api/v1/whatsapp"
+# WhatChimp moved platforms; the old host stops on 2026-11-30. The host is one
+# setting, WHATCHIMP_BASE_URL (e.g. https://api.whatchimp.com/api/v1), switched
+# together with the new WHATCHIMP_API_TOKEN (a "Key for old platform code").
+API_BASE = os.getenv("WHATCHIMP_BASE_URL", "https://app.whatchimp.com/api/v1").rstrip("/") + "/whatsapp"
 
 # Per-brand WhatChimp routing. Key = 2-char order_id prefix.
 # phone_number_id / template_id / confirm_button_qr come from the WhatChimp dashboard.

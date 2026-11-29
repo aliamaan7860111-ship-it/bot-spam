@@ -20,7 +20,10 @@ load_dotenv(PROJECT_ROOT / ".env")
 log = logging.getLogger("rpgrq.whatchimp")
 
 WHATCHIMP_API_TOKEN = os.getenv("WHATCHIMP_API_TOKEN", "").strip()
-API_BASE = "https://app.whatchimp.com/api/v1/whatsapp"
+# WhatChimp moved platforms; the old host stops on 2026-11-30. The host is one
+# setting, WHATCHIMP_BASE_URL (e.g. https://api.whatchimp.com/api/v1), switched
+# together with the new WHATCHIMP_API_TOKEN (a "Key for old platform code").
+API_BASE = os.getenv("WHATCHIMP_BASE_URL", "https://app.whatchimp.com/api/v1").rstrip("/") + "/whatsapp"
 
 # ────────────────────────────────────────────────────────────
 # Brand / phone_number_id mapping
@@ -67,6 +70,34 @@ BRAND_BY_PHONE_ID = {
     "1238071629387272": "Shopping Assistance", # shared: Elara/Diwan/Pelvini (+Viresta before it split)
     "1031340813395459": "Shopping Assistance", # old Elara number folds in
 }
+
+# The new platform's events name the number (`channel.phone`), not its Meta
+# phone_number_id. Every number we resolve a brand from, so a new-format event
+# lands on the same brand as the old webhooks did. Digits only, no "+".
+NUMBER_TO_PHONE_ID = {
+    "966570280888": "1253320094539905",   # Amara's Room
+    "966570935924": "1199932539879999",   # Amara's Watches (Jewara shares it)
+    "966570864539": "1397321910124444",   # Rimal
+    "966570060432": "1327104710486442",   # Orlento
+    "966571749720": "1268960389639645",   # Saqr
+    "966570990638": "1234704216403689",   # Lune (old and new store)
+    "966571948638": "1306342719226934",   # Velix
+    "966572517079": "1354836361042768",   # Wrist Gallery
+    "966572862912": "1260047933866516",   # Viresta
+    "966572585689": "1381222078405551",   # Amara, campaign
+    "966571442240": "1307625215775108",   # Lune, campaign
+    "966571136064": "1219755847895209",   # Layali
+    "966572141803": "1304894276030064",   # Dialo
+    "966571807079": "1238071629387272",   # Shopping Assistance (Elara/Diwan/Pelvini)
+    "971521179533": "1031340813395459",   # old Elara number
+}
+
+
+def phone_id_for_number(number: str) -> str:
+    """Meta's phone_number_id for one of our numbers, or "" when we don't know it."""
+    digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+    return NUMBER_TO_PHONE_ID.get(digits, "")
+
 
 BRAND_ALIASES = {
     "amara": "Amara", "amaras room": "Amara", "amara's room": "Amara",

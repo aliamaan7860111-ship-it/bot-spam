@@ -49,6 +49,14 @@ PORT = int(os.getenv("RPGRQ_PORT", "8082"))
 # window rescue service on the same VM. Empty URL disables the tee entirely.
 RESCUE_EVENTS_URL = os.getenv("RESCUE_EVENTS_URL", "http://127.0.0.1:8085/events")
 
+# New WhatChimp platform (2026-11-30): one signed endpoint, /wc/events, takes
+# every message event. The signing secret (whsec_...) is the endpoint's.
+WC_WEBHOOK_SECRET = os.getenv("WHATCHIMP_WEBHOOK_SECRET", "").strip()
+# A Confirm tap on the COD template is handed to order-bridge in the shape its
+# /whatchimp_webhook already reads (the old bot flow's HTTP step sent it).
+ORDER_BRIDGE_CONFIRM_URL = os.getenv("ORDER_BRIDGE_CONFIRM_URL", "http://127.0.0.1:8080/whatchimp_webhook")
+WC_TIMESTAMP_TOLERANCE_S = 300
+
 # ── Label mapping (WhatChimp name → Notion Status value) ──
 LABEL_MAP = {
     "Confirmed": "Confirmation",
@@ -113,6 +121,7 @@ class LabelFingerprintCache:
 
 
 message_id_seen = BoundedSet(max_size=5000)
+wc_event_seen = BoundedSet(max_size=5000)
 label_cache = LabelFingerprintCache()
 
 
@@ -412,6 +421,21 @@ async def handle_outgoing(
         bot_id=bot_id, phone_number_id=phone_number_id,
     )
 
+    # A new-platform event says who pressed send (`actor`), so no conversation
+    # lookup is needed: a teammate is a person; a bot, sequence, API key or the
+    # customer is not an agent reply.
+    actor = payload.get("_wc_actor")
+    if actor:
+        if actor.get("type") != "person":
+            log.info(f"outgoing: ignored — {phone}/{brand} sent by {actor.get('type')!r}, not a teammate")
+            return
+        roster = await notion.get_active_roster(client)
+        replier = match_roster_by_name(roster, actor.get("name") or "")
+        await _stamp_reply(client, ticket, brand, phone, roster, replier,
+                           payload.get("_wc_at") or utc_iso_now(), phone_number_id,
+                           actor.get("name") or "")
+        return
+
     # Identify the sender via targeted conversation lookup. During migration the
     # customer may be on the brand's OLD number, so try every candidate pnid and
     # keep the one that actually has this conversation.
@@ -475,6 +499,11 @@ async def handle_outgoing(
             replier = a
             break
 
+    await _stamp_reply(client, ticket, brand, phone, roster, replier, reply_time, pid, needle)
+
+
+async def _stamp_reply(client, ticket, brand, phone, roster, replier, reply_time, pid, needle):
+    """Record an agent's reply on the lead: owner, first-reply time and speed."""
     # Update Agent Assigned multi-select: prepend the replier to position [0],
     # removing them from elsewhere in the list if present. If replier isn't in
     # the active roster (e.g. shared admin session), leave the list untouched.
@@ -491,7 +520,7 @@ async def handle_outgoing(
                 # Reuse the pnid the conversation was actually found on.
                 prev_owner = current_list[0] if current_list else None
                 if prev_owner != replier["name"]:
-                    if pid and replier.get("team_member_id"):
+                    if pid and str(replier.get("team_member_id") or "").isdigit():
                         await wc.assign_to_team_member(
                             client, pid, phone, int(replier["team_member_id"])
                         )
@@ -527,6 +556,127 @@ async def handle_outgoing(
             f"✍️  reply by {replier_label} on {brand} / {phone} — "
             f"owner={current_assigned or 'Unassigned'}{suffix}"
         )
+
+
+# ────────────────────────────────────────────────────────────
+# New WhatChimp platform events (/wc/events)
+# ────────────────────────────────────────────────────────────
+
+def wc_signature_ok(secret: str, headers: dict, body: bytes, now: float | None = None) -> bool:
+    """
+    The new platform signs `<webhook-id>.<webhook-timestamp>.<raw body>` with
+    HMAC-SHA256, keyed with the base64 after `whsec_`; the header is
+    `v1,<base64>` (several may be listed, space-separated). Old timestamps are
+    refused so a captured request cannot be replayed.
+    """
+    import base64
+    import hashlib
+    import hmac
+    import time
+
+    if not secret:
+        return False
+    msg_id = headers.get("webhook-id", "")
+    ts = headers.get("webhook-timestamp", "")
+    sigs = headers.get("webhook-signature", "")
+    if not (msg_id and ts and sigs):
+        return False
+    try:
+        if abs((now if now is not None else time.time()) - int(ts)) > WC_TIMESTAMP_TOLERANCE_S:
+            return False
+        key = base64.b64decode(secret.split("_", 1)[1] if secret.startswith("whsec_") else secret)
+    except (ValueError, TypeError):
+        return False
+    expected = base64.b64encode(
+        hmac.new(key, f"{msg_id}.{ts}.".encode() + body, hashlib.sha256).digest()
+    ).decode()
+    for part in sigs.split():
+        version, _, value = part.partition(",")
+        if version == "v1" and hmac.compare_digest(value, expected):
+            return True
+    return False
+
+
+def wc_to_old_payload(event: dict) -> dict:
+    """
+    A new-platform message event in the old webhook's shape, so the lead
+    handlers above keep their logic: chat_id is the customer's number (digits),
+    phone_number_id comes from the number it arrived on, and the bot name is
+    the channel's name (what the old webhooks sent as whatsapp_bot_name).
+    """
+    channel = event.get("channel") or {}
+    contact = event.get("contact") or {}
+    msg = (event.get("data") or {}).get("message") or {}
+    reply = msg.get("reply") or {}
+    return {
+        "chat_id": "".join(ch for ch in str(contact.get("phone") or "") if ch.isdigit()),
+        "first_name": contact.get("name") or "",
+        "whatsapp_bot_name": channel.get("name") or "",
+        "whatsapp_bot_id": "",
+        "phone_number_id": wc.phone_id_for_number(channel.get("phone")),
+        "wa_message_id": msg.get("provider_message_id") or msg.get("id") or "",
+        "label_names": ",".join(str(l) for l in (contact.get("labels") or [])),
+        "user_message": msg.get("text") or "",
+        "message": msg.get("text") or "",
+        "postbackid": reply.get("id") or "",
+        "_wc_type": msg.get("type") or "",
+        "_wc_actor": event.get("actor") or {},
+        "_wc_at": msg.get("created_at") or event.get("created_at") or "",
+    }
+
+
+def _confirm_postbacks() -> set:
+    """The Confirm button ids on the COD templates (one per brand)."""
+    try:
+        import whatchimp_client as wcc
+        return set(wcc.POSTBACK_TO_PREFIX)
+    except Exception:  # noqa: BLE001 - a missing client must not stop leads
+        log.exception("could not load the confirm button ids")
+        return set()
+
+
+async def forward_confirm_tap(client: httpx.AsyncClient, payload: dict) -> None:
+    """Hand a Confirm tap to order-bridge, which records it on the order."""
+    body = {k: payload[k] for k in ("chat_id", "postbackid", "first_name", "wa_message_id")}
+    try:
+        r = await client.post(ORDER_BRIDGE_CONFIRM_URL, json=body, timeout=30.0)
+        log.info("confirm tap %s -> order-bridge %s", payload.get("chat_id"), r.status_code)
+    except Exception as e:  # noqa: BLE001
+        log.error("confirm tap for %s did not reach order-bridge: %s", payload.get("chat_id"), e)
+
+
+async def handle_wc_event(client: httpx.AsyncClient, rr: RoundRobin, event: dict) -> None:
+    """One verified new-platform event. Unknown types are ignored (the rules ask for that)."""
+    if event.get("test"):
+        log.info("wc event: test event %s ignored", event.get("id"))
+        return
+    if event.get("id") and not wc_event_seen.add(str(event["id"])):
+        return
+    kind = event.get("type")
+    if kind not in ("message.incoming", "message.outgoing"):
+        return
+    payload = wc_to_old_payload(event)
+    if kind == "message.incoming":
+        if payload["_wc_type"] == "reply" and payload["postbackid"] in _confirm_postbacks():
+            asyncio.create_task(forward_confirm_tap(client, payload))
+        asyncio.create_task(tee_to_rescue(client, "in", payload))
+        await handle_incoming(client, rr, payload)
+    else:
+        asyncio.create_task(tee_to_rescue(client, "out", payload))
+        await handle_outgoing(client, payload)
+
+
+def match_roster_by_name(roster: list, name: str):
+    """The roster member a new-platform actor name belongs to (first name is enough)."""
+    n = (name or "").strip().lower()
+    if not n:
+        return None
+    for a in roster:
+        if (a.get("name") or "").strip().lower() == n:
+            return a
+    first = n.split()[0]
+    hits = [a for a in roster if (a.get("name") or "").strip().lower().split()[:1] == [first]]
+    return hits[0] if len(hits) == 1 else None
 
 
 async def tee_to_rescue(http_client: httpx.AsyncClient, direction: str, payload: dict) -> None:
@@ -617,10 +767,28 @@ async def handle_connection(
                 break
             body += chunk
 
-        payload = parse_request_body(headers, body[:length] if length else body)
-
-        # Strip query string from path
+        raw = body[:length] if length else body
         path_only = path.split("?", 1)[0]
+
+        # New platform: verify before answering, so a forged event gets a 4xx.
+        if path_only == "/wc/events":
+            ok = wc_signature_ok(WC_WEBHOOK_SECRET, headers, raw)
+            status = b"200 OK" if ok else b"401 Unauthorized"
+            writer.write(b"HTTP/1.1 " + status + b"\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            await writer.drain()
+            writer.close()
+            if not ok:
+                log.warning("wc event refused: bad or missing signature")
+                return
+            try:
+                event = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                log.warning("wc event: body is not JSON")
+                return
+            await handle_wc_event(http_client, rr, event)
+            return
+
+        payload = parse_request_body(headers, raw)
 
         # Respond immediately, then process — webhooks should not wait
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
