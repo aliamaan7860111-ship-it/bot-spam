@@ -90,6 +90,18 @@ BRAND_CONFIG = {
     # AW so the reverse lookups (button id / sender phone -> prefix) keep naming
     # AW; a reply on this number is resolved to its order across both brands
     # by phone_number_id, as for the other shared numbers.
+    "DL": {  # Dalal UAE (2026-11-30), own number +966 57 098 2335 ("UAE Shopping").
+        # Same WABA as the portfolio, so the collective template 442127. The number
+        # has no confirm bot in WhatChimp yet: a tap on Process is still recorded
+        # (rpgrq /wc/events forwards reply.id to order-bridge), the customer just
+        # gets no automatic follow-up until a bot listens for this postback.
+        "phone_number_id":   "1298231630040402",
+        "template_id":       "442127",
+        "confirm_button_qr": "DL_CONFIRM_ORDER",
+        "brand_display":     "Dalal UAE",
+        "sender_phone":      "966570982335",
+        "confirm_first":     True,
+    },
     "JW": {  # Jewara
         "phone_number_id":   "1199932539879999",
         "template_id":       "442127",
@@ -193,6 +205,7 @@ OFD_CONFIG = {
     "AM": {"phone_number_id": "1253320094539905", "ofd_template_id": "442131", "brand_display": "Amara's Room"},
     "AW": {"phone_number_id": "1199932539879999", "ofd_template_id": "442131", "brand_display": "Amara's Watches"},
     "JW": {"phone_number_id": "1199932539879999", "ofd_template_id": "442131", "brand_display": "Jewara"},
+    "DL": {"phone_number_id": "1298231630040402", "ofd_template_id": "442131", "brand_display": "Dalal UAE"},
     "R":  {"phone_number_id": "1397321910124444", "ofd_template_id": "442131", "brand_display": "Rimal UAE"},
     "O":  {"phone_number_id": "1327104710486442", "ofd_template_id": "442131", "brand_display": "Orlento UAE"},
     "SQ": {"phone_number_id": "1268960389639645", "ofd_template_id": "442131", "brand_display": "SAQR UAE"},

@@ -175,7 +175,8 @@ DOMAIN_TO_PREFIX = {
     "cthip4-0m": "WG",        # Wrist Gallery
     "zft5jj-0u": "JW",        # Jewara
     "kygazx-ra": "LN",        # Lune Collection NEW store (2026-11-20; old xe6vwe-4q stays LU)
-    "c5uwpy-u7": "AD"         # Al Dana
+    "c5uwpy-u7": "AD",        # Al Dana
+    "6mwxki-w1": "DL"         # Dalal UAE (2026-11-30)
 }
 
 def get_store_prefix(path: str, headers: dict) -> str:
@@ -290,6 +291,13 @@ BRAND_FORMATTING = {
         "strip_prefixes": ["D18"],
         "strip_suffixes": [],
         "crm_prefix": "AD"
+    },
+    "DL": {  # Dalal UAE: "#DAL10029" -> strip "DAL" + trailing "9" -> "DL1002"
+        # (store format is prefix "#DAL", suffix "9"; its first order predates
+        # that and is plain "#1001" -> "DL1001", which has neither to strip)
+        "strip_prefixes": ["DAL"],
+        "strip_suffixes": ["9"],
+        "crm_prefix": "DL"
     }
 }
 
@@ -494,7 +502,8 @@ STORE_ENV_SUFFIX = {
     "AW": "AMARAWATCHES",
     "WG": "WRISTGALLERY",
     "JW": "JEWARA",
-    "AD": "ALDANA"
+    "AD": "ALDANA",
+    "DL": "DALAL"
 }
 
 # A product's photograph, remembered for the life of the process.

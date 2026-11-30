@@ -130,6 +130,7 @@ BRAND_MAP = {
     "LU": "Lune Collection",
     "LN": "Lune Collection",   # new Lune store (2026-11-20)
     "AD": "Al Dana",
+    "DL": "Dalal UAE",
     "R": "Rimal UAE",
     "O": "Orlento",
     "VL": "Velix",

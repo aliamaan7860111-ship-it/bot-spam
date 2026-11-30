@@ -62,6 +62,9 @@ BRAND_BY_PHONE_ID = {
     "1307625215775108": "Lune",                 # +966 57 144 2240, campaign
     # 2026-11-12: Layali's own number (WhatChimp "UAE Shopping"), mainly ads.
     "1219755847895209": "Layali",               # +966 57 113 6064, campaign
+    # 2026-11-30: Dalal UAE's own number. Also named "UAE Shopping" in WhatChimp,
+    # so it must resolve by number (checked before the name alias, which is Layali).
+    "1298231630040402": "Dalal",                # +966 57 098 2335
     # --- legacy numbers (kept: customers may still be on them) ----------------
     # A SHARED number cannot identify the store, so these must keep the grouped
     # label. Do not "upgrade" them to a per-brand label.
@@ -92,6 +95,7 @@ NUMBER_TO_PHONE_ID = {
     "966572585689": "1381222078405551",   # Amara, campaign
     "966571442240": "1307625215775108",   # Lune, campaign
     "966571136064": "1219755847895209",   # Layali
+    "966570982335": "1298231630040402",   # Dalal UAE
     "966572141803": "1304894276030064",   # Dialo
     "966571807079": "1238071629387272",   # Shopping Assistance (Elara/Diwan/Pelvini)
     "971521179533": "1031340813395459",   # old Elara number
@@ -124,6 +128,7 @@ BRAND_ALIASES = {
     # Layali (2026-11-12). Its WhatChimp bot is named "UAE Shopping"; its bot_id
     # goes in WHATCHIMP_BOT_ID_TO_BRAND once the first inbound reports it.
     "layali": "Layali", "layali uae": "Layali", "uae shopping": "Layali",
+    "dalal": "Dalal", "dalal uae": "Dalal",
     "wrist gallery": "Wrist Gallery", "wrist gallery uae": "Wrist Gallery",
     # The live bot is misspelled "Wirst Gallery Dubai" — matched here so the label
     # stays correct even if that bot's id changes. Fix the name in WhatChimp too.
@@ -179,7 +184,7 @@ WHATCHIMP_BOT_ID_TO_BRAND = {
 CANONICAL_SOURCES = {
     # Per-brand (own number since the 2026-09 Saudi portfolio migration)
     "Amara", "Amara's Watches", "Rimal", "Orlento", "Saqr",
-    "Lune", "Velix", "Wrist Gallery", "Viresta", "Dialo", "Layali",
+    "Lune", "Velix", "Wrist Gallery", "Viresta", "Dialo", "Layali", "Dalal",
     # Still grouped: Elara / Diwan / Pelvini share one number, and legacy shared
     # numbers can't be resolved to a single store.
     "Customer Care", "Shopping Assistance",
