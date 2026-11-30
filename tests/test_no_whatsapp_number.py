@@ -11,8 +11,9 @@ import whatsapp_confirmation_bot as bot  # noqa: E402
 
 
 def test_brand_config_for_keeps_two_letters_for_an_unknown_store():
-    assert wc.brand_config_for("AD1005")[0] == "AD"
-    assert wc.brand_config_for("AD1005")[1] is None
+    # A store with no WhatsApp number (Al Dana was one until 2026-11-30).
+    assert wc.brand_config_for("ZQ1005")[0] == "ZQ"
+    assert wc.brand_config_for("ZQ1005")[1] is None
 
 
 def test_brand_config_for_finds_one_and_two_letter_brands():
@@ -21,17 +22,17 @@ def test_brand_config_for_finds_one_and_two_letter_brands():
     assert wc.brand_config_for("LN1003")[1] is wc.BRAND_CONFIG["LU"]
 
 
-def test_an_al_dana_order_is_blocked_once_and_nothing_is_sent(monkeypatch, caplog):
+def test_an_order_from_a_store_with_no_number_is_blocked_once_and_nothing_is_sent(monkeypatch, caplog):
     blocked, sent = [], []
     monkeypatch.setattr(bot.grq, "block_confirmation", lambda oid, reason: blocked.append((oid, reason)) or True)
     monkeypatch.setattr(bot.wc, "send_template_message", lambda **k: sent.append(k) or True)
     monkeypatch.setattr(bot.asyncio, "sleep", lambda s, _real=asyncio.sleep: _real(0))
-    order = {"order_id": "AD1005", "phone": "+971500000000", "grq_os_order_id": "g-1",
-             "brand_name": "Al Dana", "payment": "Cash on Delivery"}
+    order = {"order_id": "ZQ1005", "phone": "+971500000000", "grq_os_order_id": "g-1",
+             "brand_name": "Test Store", "payment": "Cash on Delivery"}
     with caplog.at_level(logging.WARNING):
         n = asyncio.run(bot._send_all([order]))
     assert n == 0 and sent == []
-    assert blocked == [("g-1", "Al Dana has no WhatsApp number set up yet - confirm this order by hand")]
+    assert blocked == [("g-1", "Test Store has no WhatsApp number set up yet - confirm this order by hand")]
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 

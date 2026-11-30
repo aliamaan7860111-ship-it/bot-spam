@@ -90,6 +90,26 @@ BRAND_CONFIG = {
     # AW so the reverse lookups (button id / sender phone -> prefix) keep naming
     # AW; a reply on this number is resolved to its order across both brands
     # by phone_number_id, as for the other shared numbers.
+    # Layali and Al Dana share Layali's number +966 57 113 6064 ("UAE Shopping",
+    # operator 2026-11-30), as Jewara shares Amara's Watches': one confirm postback,
+    # and the template's brand variable names the store. The number has no confirm
+    # bot in WhatChimp yet - a tap is still recorded via /wc/events.
+    "LY": {  # Layali
+        "phone_number_id":   "1219755847895209",
+        "template_id":       "442127",
+        "confirm_button_qr": "LY_CONFIRM_ORDER",
+        "brand_display":     "Layali",
+        "sender_phone":      "966571136064",
+        "confirm_first":     True,
+    },
+    "AD": {  # Al Dana (shares Layali's number)
+        "phone_number_id":   "1219755847895209",
+        "template_id":       "442127",
+        "confirm_button_qr": "LY_CONFIRM_ORDER",
+        "brand_display":     "Al Dana",
+        "sender_phone":      "966571136064",
+        "confirm_first":     True,
+    },
     "DL": {  # Dalal UAE (2026-11-30), own number +966 57 098 2335 ("UAE Shopping").
         # Same WABA as the portfolio, so the collective template 442127. The number
         # has no confirm bot in WhatChimp yet: a tap on Process is still recorded
@@ -206,6 +226,8 @@ OFD_CONFIG = {
     "AW": {"phone_number_id": "1199932539879999", "ofd_template_id": "442131", "brand_display": "Amara's Watches"},
     "JW": {"phone_number_id": "1199932539879999", "ofd_template_id": "442131", "brand_display": "Jewara"},
     "DL": {"phone_number_id": "1298231630040402", "ofd_template_id": "442131", "brand_display": "Dalal UAE"},
+    "LY": {"phone_number_id": "1219755847895209", "ofd_template_id": "442131", "brand_display": "Layali"},
+    "AD": {"phone_number_id": "1219755847895209", "ofd_template_id": "442131", "brand_display": "Al Dana"},
     "R":  {"phone_number_id": "1397321910124444", "ofd_template_id": "442131", "brand_display": "Rimal UAE"},
     "O":  {"phone_number_id": "1327104710486442", "ofd_template_id": "442131", "brand_display": "Orlento UAE"},
     "SQ": {"phone_number_id": "1268960389639645", "ofd_template_id": "442131", "brand_display": "SAQR UAE"},
