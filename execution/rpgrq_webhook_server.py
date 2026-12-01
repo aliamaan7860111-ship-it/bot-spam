@@ -45,6 +45,12 @@ log = logging.getLogger("rpgrq")
 
 PORT = int(os.getenv("RPGRQ_PORT", "8082"))
 
+# WhatChimp assigns new chats itself now (bot "Route new chats to Agent team"
+# -> the Agent team's rotation, with each agent's working hours). Our own
+# round-robin and its WhatChimp assign calls run only with RPGRQ_ROUND_ROBIN=1.
+# Off: new tickets start Unassigned and follow whoever replies (_stamp_reply).
+ROUND_ROBIN = os.getenv("RPGRQ_ROUND_ROBIN", "0") == "1"
+
 # grq-rescue tee: every message event is copied (fire-and-forget) to the 24h
 # window rescue service on the same VM. Empty URL disables the tee entirely.
 RESCUE_EVENTS_URL = os.getenv("RESCUE_EVENTS_URL", "http://127.0.0.1:8085/events")
@@ -330,9 +336,12 @@ async def handle_incoming(
 
     if ticket is None:
         # New lead
-        agent = await rr.next_agent(client)
+        agent = await rr.next_agent(client) if ROUND_ROBIN else None
         if not agent:
-            log.error("incoming: no active agent, ticket created as Unassigned")
+            if ROUND_ROBIN:
+                log.error("incoming: no active agent, ticket created as Unassigned")
+            else:
+                log.info(f"🆕 new ticket {brand} / {phone} (WhatChimp assigns)")
             new_id = await notion.create_ticket(client, phone, brand, "Unassigned", now_iso)
             if new_id:
                 await grq_leads.inbound(client, phone, brand, agent=None, at=now_iso,
@@ -519,7 +528,7 @@ async def _stamp_reply(client, ticket, brand, phone, roster, replier, reply_time
                 # WhatChimp side-assign only when position [0] actually changed.
                 # Reuse the pnid the conversation was actually found on.
                 prev_owner = current_list[0] if current_list else None
-                if prev_owner != replier["name"]:
+                if ROUND_ROBIN and prev_owner != replier["name"]:
                     if pid and str(replier.get("team_member_id") or "").isdigit():
                         await wc.assign_to_team_member(
                             client, pid, phone, int(replier["team_member_id"])
