@@ -495,7 +495,10 @@ STORE_ENV_SUFFIX = {
     # LU RETIRED from the backfill 2026-11-20: SHOPIFY_*_LUNE now point at the NEW Lune
     # store, whose orders are LN. Keeping LU here too would import every new order twice.
     "LN": "LUNE",
-    "VX": "VIREX",
+    # Virex/Chronova RETIRED 2026-12-09: the store (e01b04-bv) was shut down and answers
+    # 402 Payment Required, so every backfill cycle raised an error alert. Re-add only if
+    # the store is reactivated.
+    # "VX": "VIREX",
     "R": "RIMAL",
     "O": "ORLENTO",
     "VS": "VIRESTA",
