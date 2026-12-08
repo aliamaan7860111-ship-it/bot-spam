@@ -23,6 +23,11 @@ WHATCHIMP_API_TOKEN = os.getenv("WHATCHIMP_API_TOKEN", "")
 # together with the new WHATCHIMP_API_TOKEN (a "Key for old platform code").
 API_BASE = os.getenv("WHATCHIMP_BASE_URL", "https://app.whatchimp.com/api/v1").rstrip("/") + "/whatsapp"
 
+# The new platform's own REST API. Its drop-in /whatsapp/subscriber/get answers
+# in the old shape but leaves out custom_fields, so contact fields (order_id,
+# brand_name) are read from GET /v1/contacts/{phone} instead. Same API key.
+V1_BASE = os.getenv("WHATCHIMP_V1_BASE_URL", "https://api.whatchimp.com/v1").rstrip("/")
+
 # Per-brand WhatChimp routing. Key = 2-char order_id prefix.
 # phone_number_id / template_id / confirm_button_qr come from the WhatChimp dashboard.
 # brand_display is rendered into templateVariable-brand-2 (shown inside the message body).
@@ -629,6 +634,38 @@ def send_template_message(
         log.error(f"Request failed: {e}")
         return False
 
+def _contact_fields_v1(cleaned_phone: str) -> dict:
+    """A contact's custom fields from the new platform, {} when unknown."""
+    if not cleaned_phone or not WHATCHIMP_API_TOKEN:
+        return {}
+    try:
+        resp = requests.get(
+            f"{V1_BASE}/contacts/+{cleaned_phone}",
+            headers={"Authorization": f"Bearer {WHATCHIMP_API_TOKEN}"},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            fields = resp.json().get("fields") or {}
+            return {k: str(v).strip() for k, v in fields.items() if v not in (None, "")}
+        if resp.status_code != 404:
+            log.warning(f"  WhatChimp contact lookup {resp.status_code} for {cleaned_phone}")
+    except Exception as e:
+        log.warning(f"  WhatChimp contact lookup error for {cleaned_phone}: {e}")
+    return {}
+
+
+def order_id_prefix(order_id: str) -> str:
+    """'AM5925' -> 'AM', 'VL 525' -> 'VL', 'AM EX 12' -> 'AM'."""
+    m = re.match(r"\s*([A-Za-z]+)", order_id or "")
+    return m.group(1).upper() if m else ""
+
+
+def order_id_matches_brands(order_id: str, prefixes) -> bool:
+    """True when the order belongs to one of these brands. A contact's order_id
+    is shared across brands now, so it can hold another brand's last order."""
+    return order_id_prefix(order_id) in {p.upper() for p in prefixes}
+
+
 def get_subscriber_custom_fields(
     phone_number: str,
     phone_number_id: str = None,
@@ -640,8 +677,15 @@ def get_subscriber_custom_fields(
     all 5 brand numbers and return the first hit — useful for the webhook
     fallback when we don't yet know which brand the chat_id belongs to.
     Response custom_fields format: "brand_name:Elara,order_id:PT1793"
+
+    On the new platform a contact is one person across every number, so its
+    fields come from GET /v1/contacts first and phone_number_id is not needed.
+    The old subscriber/get sweep below stays for the old platform.
     """
     cleaned_phone = clean_phone_number(phone_number)
+    fields = _contact_fields_v1(cleaned_phone)
+    if fields:
+        return fields
     url = f"{API_BASE}/subscriber/get"
 
     # If caller knows the brand, use that single number; otherwise try all 5

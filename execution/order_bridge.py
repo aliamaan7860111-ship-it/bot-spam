@@ -1058,6 +1058,16 @@ async def start_health_server():
                                 chat_id, phone_number_id=cfg["phone_number_id"]
                             )
                             order_id = custom_fields.get("order_id")
+                            # One contact spans every brand now, so its order_id may be
+                            # another brand's last order: keep it only for this number's brands.
+                            same_number = [p for p, c in wc.BRAND_CONFIG.items()
+                                           if c["phone_number_id"] == cfg["phone_number_id"]]
+                            if order_id and not wc.order_id_matches_brands(order_id, same_number):
+                                log.warning(
+                                    f"    ✗ contact's order_id {order_id} is not a {same_number} "
+                                    f"order; trying the CRM instead"
+                                )
+                                order_id = None
                             if order_id:
                                 log.info(f"    ✓ Recovered order_id from {brand_prefix} subscriber: {order_id}")
                             else:
