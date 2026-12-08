@@ -500,9 +500,12 @@ STORE_ENV_SUFFIX = {
     # the store is reactivated.
     # "VX": "VIREX",
     "R": "RIMAL",
-    "O": "ORLENTO",
+    # Orlento (wv0sxe-me) and Diwan (wq2usc-du) RETIRED 2026-12-09: both stores shut down
+    # and answer 402 Payment Required, raising an error alert every backfill cycle.
+    # Re-add only if a store is reactivated.
+    # "O": "ORLENTO",
     "VS": "VIRESTA",
-    "DX": "DIWAN",
+    # "DX": "DIWAN",
     "VL": "VELIX",
     "SQ": "SAQR",
     "AW": "AMARAWATCHES",
