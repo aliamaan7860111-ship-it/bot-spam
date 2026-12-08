@@ -483,7 +483,10 @@ def build_notion_properties(data: dict) -> dict:
 # need to reach a store's Admin API.
 STORE_ENV_SUFFIX = {
     "AM": "AMARA",
-    "E": "ELARA",
+    # Elara RETIRED 2026-12-08: the store (njya1e-uz) was shut down and answers 402
+    # Payment Required, so every backfill cycle raised an error alert. Re-add only if
+    # the store is reactivated.
+    # "E": "ELARA",
     # Dialo RETIRED 2026-09-15. Its Shopify store returns 402 Payment Required
     # (unpaid/frozen), so every backfill cycle burned 4 retries and logged 2
     # errors — 2,262 of them, all alerting through the error-logging bot for a
