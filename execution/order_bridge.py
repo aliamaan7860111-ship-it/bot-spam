@@ -421,7 +421,10 @@ async def poll_grq_os_once(bot: Bot) -> int:
 
         # Orders merged into this one each have their own Shopify page; read
         # them all so the packers get every item, not just the survivor's.
-        grq.combine_merged(order, tg.fetch_order_images_graphql)
+        grq.combine_merged(order, tg.fetch_order_images_graphql, tg._compress_image_url)
+        # An item removed or a quantity lowered in GRQ OS must not reach the
+        # packers off the unchanged Shopify page (operator, 2026-12-09).
+        grq.fit_to_crm(order, raw.get("items") or [], tg.fetch_order_images_graphql, tg._compress_image_url)
 
         try:
             async def on_album_sent(new_count: int, caption_msg_id):

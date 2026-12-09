@@ -207,6 +207,92 @@ def match_line_photos(items: list[dict], line_items: list[dict]) -> dict[str, st
     return out
 
 
+def _units(rows: list[dict]) -> int:
+    return sum(max(1, int(r.get("quantity") or 1)) for r in rows or [])
+
+
+def trim_to_crm(items: list[dict], lines: list[dict], images: list[str],
+                compress=lambda u: u) -> tuple[list[str], list[dict]]:
+    """
+    The album for what is still on the order in GRQ OS (2026-12-09).
+
+    The pictures and sizes come off the Shopify order page, which never
+    changes: an item removed in the CRM (4 items, the customer dropped one)
+    still went to the packers. When the CRM and the page agree - same lines,
+    same units - the page is used exactly as before. When they differ, the
+    CRM decides what is packed: each CRM item keeps its Shopify line's
+    variant photo and size where one matches (title + variant, then title),
+    at the CRM's quantity; one with no match uses GRQ OS's own photo; a
+    Shopify line no CRM item claims is dropped. Pure.
+    """
+    if not items or (len(items) == len(lines or []) and _units(items) == _units(lines)):
+        return images, lines
+    pool = list(enumerate(lines or []))
+    picked: dict[int, dict] = {}
+
+    def take(pred):
+        for i, it in enumerate(items):
+            if i in picked:
+                continue
+            for k, (_, li) in enumerate(pool):
+                if pred(it, li):
+                    picked[i] = li
+                    pool.pop(k)
+                    break
+
+    take(lambda it, li: _norm(it.get("product_title")) == _norm(li.get("title"))
+         and _norm(it.get("variant")) == _norm(li.get("variant")))
+    take(lambda it, li: _norm(it.get("product_title")) == _norm(li.get("title")))
+
+    out_images: list[str] = []
+    out_lines: list[dict] = []
+    for i, it in enumerate(items):
+        qty = max(1, int(it.get("quantity") or 1))
+        li = picked.get(i)
+        if li is not None:
+            url = li.get("image") or (it.get("image_url") or "").strip()
+            out_lines.append({**li, "quantity": qty})
+            if url:
+                out_images.extend([compress(url) if li.get("image") else url] * qty)
+        else:
+            url = (it.get("image_url") or "").strip()
+            out_lines.append({"title": it.get("product_title") or it.get("sku") or "Item",
+                              "variant": it.get("variant") or "", "quantity": qty,
+                              "image": url or None})
+            if url:
+                out_images.extend([url] * qty)
+    return out_images, out_lines
+
+
+def fit_to_crm(order: dict, items: list[dict], fetch, compress=lambda u: u) -> bool:
+    """
+    Read a single (not merged) Shopify order's page once and trim it to the
+    CRM's items, leaving `image_urls` and `line_items` on the order so the
+    sender uses them instead of reading the page again. A typed order, a
+    merged one (combine_merged does its parts) or a page that gives nothing
+    is left to the sender as before. Returns True when it set them.
+    """
+    url = order.get("order_source_url") or ""
+    if not url or order.get("merged_parts"):
+        return False
+    holder: dict = {}
+    try:
+        got = fetch(url, holder) or []
+    except Exception as e:  # noqa: BLE001 - the sender reads it again on its own
+        log.warning("  %s: Shopify page failed before the send: %s", order.get("order_id"), e)
+        return False
+    lines = holder.get("line_items") or []
+    if not got and not lines:
+        return False
+    imgs, kept = trim_to_crm(items, lines, got, compress)
+    if kept is not lines:
+        log.info("  %s: edited in GRQ OS - sending its %d unit(s), not the Shopify page's %d",
+                 order.get("order_id"), _units(items), _units(lines))
+    order["image_urls"] = imgs
+    order["line_items"] = kept
+    return True
+
+
 def correct_photos(order_code: str, items: list[dict], photos: dict[str, str]) -> int:
     """
     Put Telegram's photos on GRQ OS's items where they differ, so the order,
@@ -329,7 +415,7 @@ def item_lines(items: list[dict]) -> list[dict]:
              "quantity": int(it.get("quantity") or 1)} for it in items]
 
 
-def combine_merged(order: dict, fetch) -> bool:
+def combine_merged(order: dict, fetch, compress=lambda u: u) -> bool:
     """
     One album for an order that other orders were merged into.
 
@@ -367,8 +453,10 @@ def combine_merged(order: dict, fetch) -> bool:
             except Exception as e:  # one page failing must not sink the rest
                 log.warning("  %s: Shopify page for merged part failed: %s", code, e)
         if got:
+            # Each part trimmed to what is still on it in GRQ OS (2026-12-09).
+            got, part_lines = trim_to_crm(items, holder.get("line_items") or item_lines(items), got, compress)
             images += got
-            lines += holder.get("line_items") or item_lines(items)
+            lines += part_lines
         else:
             if url:
                 log.warning("  %s: no pictures from its Shopify page; using GRQ OS's", code)
