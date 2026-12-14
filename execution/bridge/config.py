@@ -31,6 +31,7 @@ RECOVERY_BRAND_DISPLAY = {
     "velix":        "Velix",
     "wristgallery": "Wrist Gallery",
     "viresta":      "Viresta",
+    "elara":        "Elara",
 }
 
 

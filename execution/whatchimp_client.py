@@ -115,6 +115,18 @@ BRAND_CONFIG = {
         "sender_phone":      "966571136064",
         "confirm_first":     True,
     },
+    # Elara UAE new store (2026-12-14) shares Dalal UAE's number +966 57 098 2335
+    # ("UAE Shopping"), same pattern as Layali+Al Dana and Amara's Watches+Jewara.
+    # Listed BEFORE DL so POSTBACK_TO_PREFIX["DL_CONFIRM_ORDER"] keeps naming DL;
+    # replies resolve across both brands by phone_number_id.
+    "EL": {  # Elara UAE (new store 2026-12-14, shares Dalal's number)
+        "phone_number_id":   "1298231630040402",
+        "template_id":       "442127",
+        "confirm_button_qr": "DL_CONFIRM_ORDER",
+        "brand_display":     "Elara UAE",
+        "sender_phone":      "966570982335",
+        "confirm_first":     True,
+    },
     "DL": {  # Dalal UAE (2026-11-30), own number +966 57 098 2335 ("UAE Shopping").
         # Same WABA as the portfolio, so the collective template 442127. The number
         # has no confirm bot in WhatChimp yet: a tap on Process is still recorded
@@ -231,6 +243,7 @@ OFD_CONFIG = {
     "AW": {"phone_number_id": "1199932539879999", "ofd_template_id": "442131", "brand_display": "Amara's Watches"},
     "JW": {"phone_number_id": "1199932539879999", "ofd_template_id": "442131", "brand_display": "Jewara"},
     "DL": {"phone_number_id": "1298231630040402", "ofd_template_id": "442131", "brand_display": "Dalal UAE"},
+    "EL": {"phone_number_id": "1298231630040402", "ofd_template_id": "442131", "brand_display": "Elara UAE"},
     "LY": {"phone_number_id": "1219755847895209", "ofd_template_id": "442131", "brand_display": "Layali"},
     "AD": {"phone_number_id": "1219755847895209", "ofd_template_id": "442131", "brand_display": "Al Dana"},
     "R":  {"phone_number_id": "1397321910124444", "ofd_template_id": "442131", "brand_display": "Rimal UAE"},
@@ -758,7 +771,7 @@ PAY_LINK_CONFIG = {
     prefix: {"template_id": _PAY_LINK_TEMPLATE_ALL}
     # The nine on template 442127 — i.e. the live portfolio. Note VS is Viresta;
     # VX is Virex, which is retired, and must not be here.
-    for prefix in ("AM", "AW", "SQ", "WG", "LU", "LN", "O", "VL", "VS", "R")
+    for prefix in ("AM", "AW", "SQ", "WG", "LU", "LN", "O", "VL", "VS", "R", "EL")
 }
 
 

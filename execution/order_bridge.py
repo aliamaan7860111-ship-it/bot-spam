@@ -135,6 +135,7 @@ BRAND_MAP = {
     "O": "Orlento",
     "VL": "Velix",
     "E": "Elara",
+    "EL": "Elara",             # new Elara store (2026-12-14)
     "DX": "Diwan",
     "PV": "Pelvini",
     "VS": "Viresta",

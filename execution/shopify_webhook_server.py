@@ -28,6 +28,7 @@ log = logging.getLogger("shopify_webhook")
 # handler first makes basicConfig a no-op and silences all stdout/file logging.
 import error_reporter
 import order_dedup
+import shopify_token
 import cutover
 import grq_os_ingest
 error_reporter.install("shopify-webhook", host="gcp-vm")
@@ -176,7 +177,8 @@ DOMAIN_TO_PREFIX = {
     "zft5jj-0u": "JW",        # Jewara
     "kygazx-ra": "LN",        # Lune Collection NEW store (2026-11-20; old xe6vwe-4q stays LU)
     "c5uwpy-u7": "AD",        # Al Dana
-    "6mwxki-w1": "DL"         # Dalal UAE (2026-11-30)
+    "6mwxki-w1": "DL",        # Dalal UAE (2026-11-30)
+    "ujpmdz-sz": "EL"         # Elara UAE NEW store (2026-12-14; old njya1e-uz stays E)
 }
 
 def get_store_prefix(path: str, headers: dict) -> str:
@@ -298,6 +300,12 @@ BRAND_FORMATTING = {
         "strip_prefixes": ["DAL"],
         "strip_suffixes": ["9"],
         "crm_prefix": "DL"
+    },
+    "EL": {  # Elara UAE new store (2026-12-14): "#E11005237" -> strip "E1" + "237" -> "EL1005"
+        # (store format is prefix "#E1", suffix "237" since order 1003)
+        "strip_prefixes": ["E1"],
+        "strip_suffixes": ["237"],
+        "crm_prefix": "EL"
     }
 }
 
@@ -483,10 +491,10 @@ def build_notion_properties(data: dict) -> dict:
 # need to reach a store's Admin API.
 STORE_ENV_SUFFIX = {
     "AM": "AMARA",
-    # Elara RETIRED 2026-12-08: the store (njya1e-uz) was shut down and answers 402
-    # Payment Required, so every backfill cycle raised an error alert. Re-add only if
-    # the store is reactivated.
-    # "E": "ELARA",
+    # Elara old store (njya1e-uz) RETIRED 2026-12-08 (402 Payment Required).
+    # Replaced 2026-12-14 by ujpmdz-sz (elara.boutique), whose orders are EL.
+    # Keeping E retired prevents double-importing under the old prefix.
+    "EL": "ELARA",
     # Dialo RETIRED 2026-09-15. Its Shopify store returns 402 Payment Required
     # (unpaid/frozen), so every backfill cycle burned 4 retries and logged 2
     # errors — 2,262 of them, all alerting through the error-logging bot for a
@@ -571,7 +579,7 @@ def line_images(prefix: str, line_items: list[dict]) -> list[str | None]:
     suffix = STORE_ENV_SUFFIX.get(prefix)
     if want and suffix:
         domain = os.getenv(f"SHOPIFY_DOMAIN_{suffix}", "").strip()
-        token = os.getenv(f"SHOPIFY_TOKEN_{suffix}", "").strip()
+        token = shopify_token.get_token(suffix)
         if domain and token:
             try:
                 r = httpx.get(
@@ -580,6 +588,14 @@ def line_images(prefix: str, line_items: list[dict]) -> list[str | None]:
                     headers={"X-Shopify-Access-Token": token},
                     timeout=6.0,
                 )
+                if r.status_code in (401, 403) and os.getenv(f"SHOPIFY_REFRESH_TOKEN_{suffix}", "").strip():
+                    token = shopify_token.get_token(suffix, force_refresh=True)
+                    r = httpx.get(
+                        f"https://{domain}/admin/api/2024-10/products.json",
+                        params={"ids": ",".join(want[:50]), "fields": "id,image,images,variants"},
+                        headers={"X-Shopify-Access-Token": token},
+                        timeout=6.0,
+                    )
                 if r.status_code == 200:
                     for prod in (r.json().get("products") or []):
                         _PRODUCT_IMAGES[f"{prefix}:{prod.get('id')}"] = _product_photos(prod)
@@ -838,9 +854,9 @@ async def run_backfill_loop(http_client: httpx.AsyncClient):
             
             for prefix, env_suffix in brands_info.items():
                 shopify_domain = os.getenv(f"SHOPIFY_DOMAIN_{env_suffix}", "").strip()
-                shopify_token = os.getenv(f"SHOPIFY_TOKEN_{env_suffix}", "").strip()
+                shopify_token_val = shopify_token.get_token(env_suffix)
                 
-                if not shopify_domain or not shopify_token:
+                if not shopify_domain or not shopify_token_val:
                     continue
                     
                 # Get limit for this store
@@ -854,7 +870,7 @@ async def run_backfill_loop(http_client: httpx.AsyncClient):
                     
                 shopify_url = f"https://{shopify_domain}/admin/api/2024-10/orders.json"
                 shopify_headers = {
-                    "X-Shopify-Access-Token": shopify_token,
+                    "X-Shopify-Access-Token": shopify_token_val,
                     "Content-Type": "application/json",
                 }
                 params = {
@@ -869,6 +885,10 @@ async def run_backfill_loop(http_client: httpx.AsyncClient):
                 for attempt in range(4):
                     try:
                         resp = await http_client.get(shopify_url, headers=shopify_headers, params=params, timeout=30)
+                        if resp.status_code in (401, 403) and os.getenv(f"SHOPIFY_REFRESH_TOKEN_{env_suffix}", "").strip():
+                            shopify_token_val = shopify_token.get_token(env_suffix, force_refresh=True)
+                            shopify_headers["X-Shopify-Access-Token"] = shopify_token_val
+                            resp = await http_client.get(shopify_url, headers=shopify_headers, params=params, timeout=30)
                         resp.raise_for_status()
                         orders = resp.json().get("orders", [])
                         break
