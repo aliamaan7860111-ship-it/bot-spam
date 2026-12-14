@@ -115,10 +115,19 @@ BRAND_CONFIG = {
         "sender_phone":      "966571136064",
         "confirm_first":     True,
     },
-    # Elara UAE new store (2026-12-14) shares Dalal UAE's number +966 57 098 2335
-    # ("UAE Shopping"), same pattern as Layali+Al Dana and Amara's Watches+Jewara.
+    # Elara UAE (2026-12-14) shares Dalal UAE's number +966 57 098 2335
+    # ("UAE Shopping") for both new Shopify orders (EL) and manual orders (E);
+    # old shared number 1238071629387272 is no longer connected to this workspace.
     # Listed BEFORE DL so POSTBACK_TO_PREFIX["DL_CONFIRM_ORDER"] keeps naming DL;
     # replies resolve across both brands by phone_number_id.
+    "E": {  # Elara UAE (manual orders e.g. "E 14", shares Dalal's number)
+        "phone_number_id":   "1298231630040402",
+        "template_id":       "442127",
+        "confirm_button_qr": "DL_CONFIRM_ORDER",
+        "brand_display":     "Elara UAE",
+        "sender_phone":      "966570982335",
+        "confirm_first":     True,
+    },
     "EL": {  # Elara UAE (new store 2026-12-14, shares Dalal's number)
         "phone_number_id":   "1298231630040402",
         "template_id":       "442127",
@@ -179,15 +188,8 @@ BRAND_CONFIG = {
         "sender_phone":      "966570864539",
         "confirm_first":     True,
     },
-    # Elara(E) / Diwan(DX) / Pelvini(PV) / Viresta(VS) share the "Customer Care 2" number.
-    # sender_phone is a placeholder (inbound routing deferred for this number).
-    "E": {  # Elara — 1-char order-id prefix (new Shopify), resolved via 1-char fallback
-        "phone_number_id":   "1238071629387272",
-        "template_id":       "355333",
-        "confirm_button_qr": "6a70c6e43a79c",
-        "brand_display":     "Elara",
-        "sender_phone":      "966571807079",
-    },
+    # Diwan(DX) / Pelvini(PV) legacy "Customer Care 2" number (Elara moved to
+    # +966 57 098 2335 on 2026-12-14).
     "DX": {  # Diwan
         "phone_number_id":   "1238071629387272",
         "template_id":       "355333",
@@ -234,7 +236,7 @@ OFD_CONFIG = {
     "Di": {"phone_number_id": "1304894276030064", "ofd_template_id": "377954", "brand_display": "Dialo UAE"},
     "PV": {"phone_number_id": "1238071629387272", "ofd_template_id": "377955", "brand_display": "Pelvini"},
     "VX": {"phone_number_id": "1073890042476443", "ofd_template_id": "377956", "brand_display": "Virex UAE"},
-    "E":  {"phone_number_id": "1238071629387272", "ofd_template_id": "377955", "brand_display": "Elara"},
+    "E":  {"phone_number_id": "1298231630040402", "ofd_template_id": "442131", "brand_display": "Elara UAE"},
     "DX": {"phone_number_id": "1238071629387272", "ofd_template_id": "377955", "brand_display": "Diwan"},
     # --- new Saudi portfolio (2026-09): own numbers, collective OFD template 442131 ---
     # Body is "your order #!id!# from #!brand!#" -> same id-1 / brand-2 variable map as

@@ -43,6 +43,8 @@ def test_elara_shares_dalal_whatsapp_number_without_breaking_dalal():
     assert wc.POSTBACK_TO_PREFIX["DL_CONFIRM_ORDER"] == "DL"
     assert wc.get_ofd_config("EL1006")["phone_number_id"] == "1298231630040402"
     assert wc.get_ofd_config("EL1006")["brand_display"] == "Elara UAE"
+    assert wc.brand_config_for("E 14")[1]["phone_number_id"] == "1298231630040402"
+    assert wc.get_ofd_config("E 14")["phone_number_id"] == "1298231630040402"
     assert "EL" in wc.PAY_LINK_CONFIG
     assert bridge_cfg.RECOVERY_BRAND_DISPLAY["elara"] == "Elara"
 
