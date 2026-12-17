@@ -136,6 +136,14 @@ BRAND_CONFIG = {
         "sender_phone":      "966570982335",
         "confirm_first":     True,
     },
+    "PS": {  # Pocket Steam (Nexa Commerce platform test, Milestone 3H — borrows Dalal's number)
+        "phone_number_id":   "1298231630040402",
+        "template_id":       "442127",
+        "confirm_button_qr": "DL_CONFIRM_ORDER",
+        "brand_display":     "Pocket Steam",
+        "sender_phone":      "966570982335",
+        "confirm_first":     True,
+    },
     "DL": {  # Dalal UAE (2026-11-30), own number +966 57 098 2335 ("UAE Shopping").
         # Same WABA as the portfolio, so the collective template 442127. The number
         # has no confirm bot in WhatChimp yet: a tap on Process is still recorded

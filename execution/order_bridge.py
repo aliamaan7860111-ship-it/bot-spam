@@ -144,6 +144,7 @@ BRAND_MAP = {
     "SQ": "Saqr",
     "WG": "Wrist Gallery",
     "JW": "Jewara",
+    "PS": "Pocket Steam",      # Nexa Commerce platform test (Milestone 3H)
 }
 
 def get_brand_from_order_id(order_id: str) -> str:
