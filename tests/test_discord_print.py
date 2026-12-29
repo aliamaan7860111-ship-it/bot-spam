@@ -165,18 +165,39 @@ def _board_row(code, courier, oid=None):
             "total": 100, "total_known": True, "item_qty": "Bag x1", "courier": courier}
 
 
-def _fake_client(tag):
+def _fake_client(tag, events=None):
     c = mock.MagicMock(name=f"{tag}-client")
-    c.place_orders.side_effect = lambda payloads: {"data": "success", "trackingnos": [
-        {"barcode": p["ShipperRef"], "tracking_no": f"{tag}-{p['ShipperRef']}"} for p in payloads]}
+
+    def place(payloads):
+        if events is not None:
+            events.append(("place", tag))
+        return {"data": "success", "trackingnos": [
+            {"barcode": p["ShipperRef"], "tracking_no": f"{tag}-{p['ShipperRef']}"} for p in payloads]}
+    c.place_orders.side_effect = place
     c.get_label_pdf.return_value = b"%PDF " + tag.encode()
     return c
 
 
+def _written(batch):
+    """What record_courier_labels returns when nothing is refused: one per order id."""
+    return sum(len(e["order_ids"]) for e in batch)
+
+
 class PerCourierRun(unittest.TestCase):
-    def run_all(self, board, what="all", configured=("filex", "expo")):
+    def run_all(self, board, what="all", configured=("filex", "expo"), record=None):
         sent, docs, recorded = [], [], []
-        clients = {"filex": _fake_client("F"), "expo": _fake_client("E")}
+        self.events = events = []
+        clients = {"filex": _fake_client("F", events), "expo": _fake_client("E", events)}
+        runs = iter(range(1, 100))
+
+        def begin(ids, worker="print-all"):
+            rid = f"run-{next(runs)}"
+            events.append(("begin", rid, sorted(ids)))
+            return rid
+
+        def rec(batch, courier="filex"):
+            recorded.append((courier, batch))
+            return record(batch, courier) if record else _written(batch)
 
         async def go():
             sink = mock.Mock()
@@ -184,9 +205,10 @@ class PerCourierRun(unittest.TestCase):
                  mock.patch.object(ob, "_TJR_AVAILABLE", False), \
                  mock.patch.object(ob, "_private_driver_waiting", return_value=[]) as pdw, \
                  mock.patch.object(ob.grqw, "labelling_board", return_value=board), \
-                 mock.patch.object(ob.grqw, "record_labels",
-                                   side_effect=lambda batch, courier="filex": recorded.append((courier, batch)) or True), \
-                 mock.patch.object(ob, "_lock_pages"), mock.patch.object(ob, "_unlock_pages"), \
+                 mock.patch.object(ob.grqw, "record_labels", side_effect=rec), \
+                 mock.patch.object(ob.grqw, "begin_label_run", side_effect=begin), \
+                 mock.patch.object(ob.grqw, "end_label_run", side_effect=lambda rid: events.append(("end", rid)) or True), \
+                 mock.patch.object(ob.grqw, "label_one", return_value={"found": False}), \
                  mock.patch.object(ob, "get_filex_client", side_effect=AssertionError("legacy client used")), \
                  mock.patch.object(ob.courier_clients, "get_client", side_effect=lambda c: clients[c]), \
                  mock.patch.object(ob.courier_clients, "configured", side_effect=lambda c: c in configured), \
@@ -413,3 +435,107 @@ class OneCourierCrashing(unittest.TestCase):
         self.assertTrue(any("Filex labels stopped with an error: db down" in t for t in sent), sent)
         self.assertEqual([d["filename"][:5] for d in docs], ["expo_"])
         rep.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Review I-1: every courier's orders are locked before any label is bought
+# ---------------------------------------------------------------------------
+
+class LockWindow(unittest.TestCase):
+    run_all = PerCourierRun.run_all
+
+    def board(self):
+        return {"to_place": [_board_row("AM 1", "filex", oid="u1"), _board_row("AM 2", "expo", oid="u2"),
+                             _board_row("AM 3", "filex", oid="u3")],
+                "already_labelled": [], "no_courier": []}
+
+    def test_both_groups_are_locked_before_the_first_placebulk(self):
+        self.run_all(self.board())
+        kinds = [e[0] for e in self.events]
+        first_place = kinds.index("place")
+        begins = [e for e in self.events[:first_place] if e[0] == "begin"]
+        self.assertEqual([b[2] for b in begins], [["u1", "u3"], ["u2"]])
+        self.assertEqual(kinds.count("begin"), 2, self.events)   # the batch never opens a second run
+        ended = {e[1] for e in self.events if e[0] == "end"}
+        self.assertEqual(ended, {"run-1", "run-2"})
+
+    def test_a_crash_in_batch_one_still_ends_batch_twos_run(self):
+        real = ob._place_courier_batch
+
+        async def boom(bot, chat_id, courier, orders, **kw):
+            if courier == "filex":
+                raise RuntimeError("db down")
+            return await real(bot, chat_id, courier, orders, **kw)
+        with mock.patch.object(ob, "_place_courier_batch", side_effect=boom), \
+             mock.patch.object(ob.error_reporter, "report"):
+            self.run_all(self.board())
+        ended = {e[1] for e in self.events if e[0] == "end"}
+        self.assertEqual(ended, {"run-1", "run-2"})
+
+    def test_runs_are_ended_even_when_the_whole_loop_blows_up(self):
+        with mock.patch.object(ob, "_place_courier_batch", side_effect=KeyboardInterrupt), \
+             self.assertRaises(KeyboardInterrupt):
+            self.run_all(self.board())
+        self.assertEqual({e[1] for e in self.events if e[0] == "end"}, {"run-1", "run-2"})
+
+    def test_an_unconfigured_courier_is_not_locked(self):
+        self.run_all(self.board(), configured=("filex",))
+        self.assertEqual([e[2] for e in self.events if e[0] == "begin"], [["u1", "u3"]])
+
+
+class PrintOneWaitsForTheRun(unittest.TestCase):
+    def test_print_one_is_refused_while_a_label_run_is_going(self):
+        sent = []
+
+        async def go():
+            update = mock.Mock(effective_chat=mock.Mock(id=ob.FULFILLMENT_GROUP_ID or 1), effective_user=mock.Mock(id=9))
+            with mock.patch.object(ob, "cmd_print_one", new=mock.AsyncMock()) as one, \
+                 mock.patch.object(ob, "_safe_send_message", new=mock.AsyncMock(side_effect=lambda b, c, t: sent.append(t))):
+                await ob._PRINT_LOCK.acquire()
+                try:
+                    await ob.cmd_print(update, mock.Mock(bot=mock.Mock(), args=["AM", "1"]))
+                finally:
+                    ob._PRINT_LOCK.release()
+            return one
+        one = asyncio.run(go())
+        one.assert_not_called()
+        self.assertEqual(sent, ["⏳ A label run is going - try again when its labels are posted."])
+
+    def test_print_one_holds_the_lock_while_it_runs(self):
+        seen = {}
+
+        async def go():
+            update = mock.Mock(effective_chat=mock.Mock(id=ob.FULFILLMENT_GROUP_ID or 1), effective_user=mock.Mock(id=9))
+
+            async def one(u, c, oid):
+                seen["locked"] = ob._PRINT_LOCK.locked()
+                seen["oid"] = oid
+            with mock.patch.object(ob, "cmd_print_one", new=one):
+                await ob.cmd_print(update, mock.Mock(bot=mock.Mock(), args=["AM", "1"]))
+        asyncio.run(go())
+        self.assertEqual(seen, {"locked": True, "oid": "AM 1"})
+        self.assertFalse(ob._PRINT_LOCK.locked())
+
+
+class PrintOneRunId(unittest.TestCase):
+    def test_print_one_ends_its_own_run(self):
+        events = []
+        row = {"found": True, "order_id": "u1", "order_code": "AM 1", "printable": True, "status": "Processed",
+               "action": "place", "courier": "expo", "customer": "Test Customer", "phone": "0501234567",
+               "address": "Villa 1", "city": "Dubai", "total": 100, "total_known": True, "item_qty": "Bag x1"}
+
+        async def go():
+            update = mock.Mock(effective_chat=mock.Mock(id=ob.FULFILLMENT_GROUP_ID or 0), effective_user=mock.Mock(id=1))
+            with mock.patch.object(ob, "LABELS_FROM_GRQ_OS", True), \
+                 mock.patch.object(ob.grqw, "label_one", return_value=row), \
+                 mock.patch.object(ob.grqw, "record_labels", return_value=1), \
+                 mock.patch.object(ob.grqw, "begin_label_run", side_effect=lambda ids, worker="print-all": events.append(("begin", ids)) or "run-9"), \
+                 mock.patch.object(ob.grqw, "end_label_run", side_effect=lambda rid: events.append(("end", rid))), \
+                 mock.patch.object(ob.courier_clients, "get_client", return_value=_fake_client("E")), \
+                 mock.patch.object(ob.courier_clients, "configured", return_value=True), \
+                 mock.patch.object(ob, "_safe_send_message", new=mock.AsyncMock()), \
+                 mock.patch.object(ob, "_safe_send_document", new=mock.AsyncMock()):
+                await ob.cmd_print_one(update, mock.Mock(bot=mock.Mock()), "AM 1")
+        asyncio.run(go())
+        self.assertEqual(events[0], ("begin", ["u1"]))
+        self.assertIn(("end", "run-9"), events)

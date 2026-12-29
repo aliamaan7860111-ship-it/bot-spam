@@ -1270,47 +1270,45 @@ def _private_driver_waiting() -> list[dict]:
     return grqw.private_board() if LABELS_FROM_GRQ_OS else nc.query_private_driver_processed()
 
 
-# The run id of the lock GRQ OS is currently holding, if any. A module global
-# for the same reason the Notion version needed none: /print is serialised by
-# the Telegram handler, one run at a time in one process.
-_label_run_id: str | None = None
-
-
-def _lock_pages(page_ids_by_ref: dict[str, list[str]]) -> None:
+def _lock_pages(page_ids_by_ref: dict[str, list[str]]) -> str | None:
     """
-    Claim these orders so a second run cannot take them.
+    Claim these orders so a second run cannot take them. Returns the GRQ OS
+    run id (None on the Notion path, or when GRQ OS would not open one).
 
     In Notion the lock is the "Filex Submitted" checkbox. In GRQ OS it is
     `label_run_id`, which `orders_for_labelling` excludes on - same idea, with
     an owner and a timestamp, so a run that dies half way can be seen rather
-    than guessed at.
+    than guessed at. While it is held the courier cannot be switched (0235).
+
+    The run id is handed back rather than kept in a module global: /print all
+    holds one run per courier at the same time (all locked before the first
+    label is bought), and each is ended on its own.
     """
-    global _label_run_id
     if LABELS_FROM_GRQ_OS:
         ids = [pid for pids in page_ids_by_ref.values() for pid in pids if pid]
-        _label_run_id = grqw.begin_label_run(ids, worker="print-all")
-        if not _label_run_id:
+        run_id = grqw.begin_label_run(ids, worker="print-all")
+        if not run_id:
             log.error("GRQ OS would not open a label run for %d order(s)", len(ids))
-        return
+        return run_id
     for page_ids in page_ids_by_ref.values():
         for page_id in page_ids:
             nc.mark_filex_submitted(page_id, True)
+    return None
 
 
-def _unlock_pages(page_ids_by_ref: dict[str, list[str]]) -> None:
+def _unlock_pages(page_ids_by_ref: dict[str, list[str]], run_id: str | None = None) -> None:
     """
-    Release the claim.
+    Release the claim: in GRQ OS end `run_id` (and only that run); in Notion untick.
 
     Called on failure, and again after a successful run: `record_courier_labels`
     clears the lock on every order that came back with a tracking number, and
     this releases whatever the courier quietly did not return. Without it those sit
-    locked out of the next /print all with nothing saying why.
+    locked out of the next /print all with nothing saying why. Ending a run
+    twice is harmless: end_label_run only clears rows still holding it.
     """
-    global _label_run_id
     if LABELS_FROM_GRQ_OS:
-        if _label_run_id:
-            grqw.end_label_run(_label_run_id)
-            _label_run_id = None
+        if run_id:
+            grqw.end_label_run(run_id)
         return
     for page_ids in page_ids_by_ref.values():
         for page_id in page_ids:
@@ -1322,6 +1320,7 @@ def _record_tracking(
     tracking_pairs: list[dict],
     orders_by_ref: dict[str, list[dict]] | None = None,
     courier: str = "filex",
+    run_id: str | None = None,
 ) -> list[str]:
     """
     Write the tracking back, to whichever system is the book.
@@ -1331,7 +1330,7 @@ def _record_tracking(
     knows how to spread one tracking number across several orders. It also
     refuses to relabel an order that already has a courier, which is the
     guard that matters if this is ever run twice. `courier` is who bought
-    the labels (filex / expo).
+    the labels (filex / expo); `run_id` is the GRQ OS lock to end afterwards.
 
     The Notion path is Filex history only: Notion never held an Expo order.
     """
@@ -1354,7 +1353,7 @@ def _record_tracking(
             # between what the courier thinks and what the team can see.
             log.error("%s labels placed but GRQ OS would not record %d shipment(s)",
                       courier_clients.label(courier), len(batch))
-        _unlock_pages(page_ids_by_ref)   # release anything the courier did not return
+        _unlock_pages(page_ids_by_ref, run_id)   # release anything the courier did not return
         return written
 
     return _write_tracking_to_notion(page_ids_by_ref, tracking_pairs, orders_by_ref)
@@ -1738,7 +1737,14 @@ async def cmd_print(update, context):
         await cmd_print_all(update, context, what=args[0].lower())
         return
     order_id = " ".join(args)
-    await cmd_print_one(update, context, order_id)
+    # One label run at a time: a single order bought while /print all is
+    # placing could be the same order, or have its courier switched under it.
+    if _PRINT_LOCK.locked():
+        await _safe_send_message(context.bot, update.effective_chat.id,
+                                 "⏳ A label run is going - try again when its labels are posted.")
+        return
+    async with _PRINT_LOCK:
+        await cmd_print_one(update, context, order_id)
 
 
 # One label run at a time, whoever starts it (Telegram or Discord): two runs
@@ -1903,7 +1909,7 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
             await _safe_send_message(bot, chat_id, f"No {courier_clients.label(what)} orders to label.")
         return
 
-    # 3-7, once per courier: merge, build, lock, place, record, PDF.
+    ready: dict[str, list[dict]] = {}
     for courier, orders in groups.items():
         if not courier_clients.configured(courier):
             await _safe_send_message(
@@ -1912,18 +1918,46 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
                 f"{len(orders)} order(s) not printed.",
             )
             continue
-        try:
-            await _place_courier_batch(bot, chat_id, courier, orders)
-        except Exception as e:  # noqa: BLE001 - one courier's crash must not cost the other its labels
-            log.error("/print %s failed", courier, exc_info=True)
-            await _safe_send_message(bot, chat_id, f"⚠️ {courier_clients.label(courier)} labels stopped with an error: {e}")
-            error_reporter.report(f"/print {courier} failed: {e}", error_type="print_courier_failed", exc=e)
+        ready[courier] = orders
+
+    # Lock EVERY courier's orders before the first label is bought. Locked
+    # orders cannot have their courier switched (0235), so nobody can move an
+    # Expo order to Filex while the Filex batch is at the courier and end up
+    # with two labels. One run per courier, each ended on its own - and all of
+    # them in the finally, whatever happens to the batches.
+    run_ids: dict[str, str | None] = {}
+    try:
+        if LABELS_FROM_GRQ_OS:
+            for courier, orders in ready.items():
+                run_ids[courier] = _lock_pages({courier: [o.get("page_id") for o in orders]})
+
+        # 3-7, once per courier: merge, build, place, record, PDF.
+        for courier, orders in ready.items():
+            try:
+                await _place_courier_batch(bot, chat_id, courier, orders, run_id=run_ids.get(courier))
+            except Exception as e:  # noqa: BLE001 - one courier's crash must not cost the other its labels
+                log.error("/print %s failed", courier, exc_info=True)
+                await _safe_send_message(bot, chat_id, f"⚠️ {courier_clients.label(courier)} labels stopped with an error: {e}")
+                error_reporter.report(f"/print {courier} failed: {e}", error_type="print_courier_failed", exc=e)
+    finally:
+        for courier, run_id in run_ids.items():
+            if not run_id:
+                continue
+            try:
+                grqw.end_label_run(run_id)
+            except Exception:  # noqa: BLE001 - the lock goes stale after 15 minutes anyway
+                log.error("could not end the %s label run %s", courier, run_id, exc_info=True)
 
 
-async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict]) -> None:
+async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
+                               run_id: str | None = None) -> None:
     """
     Steps 3-7 of a print run for one courier: merge by (phone, store), build
-    the payloads, lock, place, record the tracking, post the PDF.
+    the payloads, place, record the tracking, post the PDF.
+
+    GRQ OS: run_print_all has already locked this courier's orders under
+    `run_id`; this never opens another run, and ends only its own. Notion
+    (legacy): the "Filex Submitted" checkbox is ticked here, as it always was.
 
     Filex and Expo are the same platform, so the payload builder and the
     client calls are the same; only the client (credentials, base URL), the
@@ -2009,19 +2043,21 @@ async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict])
         await _safe_send_message(bot, chat_id, f"No {name} labels generated — all eligible orders were skipped.")
         return
 
-    # 6. Lock, place, update.
-    _lock_pages(page_ids_by_ref)
+    # 6. Lock (Notion only - GRQ OS was locked up front), place, update.
+    if not LABELS_FROM_GRQ_OS:
+        _lock_pages(page_ids_by_ref)
     client = courier_clients.get_client(courier)
     try:
         result = client.place_orders(payloads)
     except Exception as e:
-        _unlock_pages(page_ids_by_ref)
+        _unlock_pages(page_ids_by_ref, run_id)
         await _safe_send_message(bot, chat_id, f"⚠️ {name} submission failed: {e}")
         log.error("%s placebulk failed", courier, exc_info=True)
         return
 
     tracking_pairs = result.get("trackingnos", [])
-    tracking_numbers = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref, courier=courier)
+    tracking_numbers = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref,
+                                        courier=courier, run_id=run_id)
 
     # 7. Fetch a single combined PDF for all placed shipments and post it
     # with a summary caption (totals + merged groups).
@@ -2242,17 +2278,22 @@ async def cmd_print_one(update, context, order_id: str) -> None:
 
     page_ids_by_ref = {payload["ShipperRef"]: [order["page_id"]]}
     orders_by_ref = {payload["ShipperRef"]: [order]}
-    _lock_pages(page_ids_by_ref)
+    run_id = _lock_pages(page_ids_by_ref)
     try:
-        result = client.place_orders([payload])
-    except Exception as e:
-        _unlock_pages(page_ids_by_ref)
-        await _safe_send_message(bot, chat_id, f"⚠️ {canonical_id} {name} submission failed: {e}")
-        log.error("/print %s placebulk failed", canonical_id, exc_info=True)
-        return
+        try:
+            result = client.place_orders([payload])
+        except Exception as e:
+            _unlock_pages(page_ids_by_ref, run_id)
+            await _safe_send_message(bot, chat_id, f"⚠️ {canonical_id} {name} submission failed: {e}")
+            log.error("/print %s placebulk failed", canonical_id, exc_info=True)
+            return
 
-    tracking_pairs = result.get("trackingnos", [])
-    written = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref, courier=courier)
+        tracking_pairs = result.get("trackingnos", [])
+        written = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref,
+                                   courier=courier, run_id=run_id)
+    finally:
+        if run_id:          # GRQ OS only; harmless if _record_tracking already ended it
+            grqw.end_label_run(run_id)
     if not written:
         await _safe_send_message(
             bot, chat_id,

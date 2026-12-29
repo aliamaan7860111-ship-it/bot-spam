@@ -99,8 +99,9 @@ class TestRecordTrackingGrqOsBranch(unittest.TestCase):
 
         with mock.patch.object(ob, "LABELS_FROM_GRQ_OS", True), \
              mock.patch.object(ob, "grqw") as grqw, \
-             mock.patch.object(ob, "_unlock_pages", lambda p: unlocked.setdefault("done", p)):
-            grqw.record_labels.side_effect = lambda b: recorded.setdefault("batch", b) or True
+             mock.patch.object(ob, "_unlock_pages", lambda p, run_id=None: unlocked.setdefault("done", p)):
+            # record_courier_labels answers with the number of orders it wrote (3 here).
+            grqw.record_labels.side_effect = lambda b, courier="filex": (recorded.setdefault("batch", b), 3)[1]
             written = ob._record_tracking(BY_REF, PAIRS, None)
 
         self.assertEqual(written, ["48661000001", "48661000002"])
@@ -114,8 +115,8 @@ class TestRecordTrackingGrqOsBranch(unittest.TestCase):
 
         with mock.patch.object(ob, "LABELS_FROM_GRQ_OS", True), \
              mock.patch.object(ob, "grqw") as grqw, \
-             mock.patch.object(ob, "_unlock_pages", lambda p: None):
-            grqw.record_labels.return_value = True
+             mock.patch.object(ob, "_unlock_pages", lambda p, run_id=None: None):
+            grqw.record_labels.return_value = 3
             written = ob._record_tracking(by_ref, pairs, None)
 
         self.assertEqual(written, ["48661000001", "48661000002"])
