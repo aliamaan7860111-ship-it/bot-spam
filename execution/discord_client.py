@@ -38,7 +38,27 @@ log = logging.getLogger("order_bridge.discord")
 API = "https://discord.com/api/v10"
 IS_COMPONENTS_V2 = 1 << 15
 MAX_COMPONENTS = 40          # Discord's cap per message, nested ones included
-ITEMS_PER_MESSAGE = 7        # 3 fixed + 5 per item + 2 for Unprocess = 40, the cap
+# 3 fixed + 5 per item: 7 items = 38. The last message also carries the footer
+# row (1 row + up to 5 buttons: View costs, Unprocess, Filex, Expo, Private =
+# 6), so it holds at most 6 items: 3 + 30 + 6 = 39. build_messages moves the
+# 7th item of a full last message onto a message of its own.
+ITEMS_PER_MESSAGE = 7
+
+# The courier picker on the post (2026-12-29): the fulfilment bot moves orders
+# to Processed, so the courier is picked here. "tjr" is the private driver.
+# The CRM's /api/discord/interactions handles "courier:<order_code>:<code>".
+COURIER_BUTTONS = (("filex", "Filex"), ("expo", "Expo"), ("tjr", "Private"))
+
+
+def _courier_id(code: str, courier: str) -> str:
+    """courier:<order_code>:<courier>, within Discord's 100 chars. The code is cut, never the courier."""
+    room = 100 - len("courier:") - len(courier) - 1
+    return f"courier:{str(code)[:room]}:{courier}"
+
+
+def _expo_enabled() -> bool:
+    """Expo's button shows once Expo is switched on (mirrors couriers.active in GRQ OS)."""
+    return os.getenv("EXPO_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _token() -> str:
@@ -137,9 +157,13 @@ def build_messages(raw: dict, image_urls: list[str]) -> list[dict]:
             # asks them to confirm first.
             # View costs: the order's costs, shown privately to Fulfillment and
             # Management only - the CRM checks the role.
+            # Filex / Expo / Private: the courier this order goes with. The CRM
+            # sets it (locked once labelled) and restyles the picked button.
             inner.append({"type": 1, "components": [
                 {"type": 2, "style": 2, "label": "View costs", "custom_id": f"costs:{code}"[:100]},
                 {"type": 2, "style": 4, "label": "Unprocess", "custom_id": f"unprocess:{code}"[:100]},
+                *({"type": 2, "style": 2, "label": label, "custom_id": _courier_id(code, c)}
+                  for c, label in COURIER_BUTTONS if c != "expo" or _expo_enabled()),
             ]})
         messages.append({
             "flags": IS_COMPONENTS_V2,

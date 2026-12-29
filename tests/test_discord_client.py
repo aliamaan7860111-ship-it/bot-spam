@@ -78,7 +78,8 @@ class DiscordMessage(unittest.TestCase):
         self.assertEqual(len(last), 1)
         self.assertEqual(last[0]["custom_id"], "unprocess:AM5459")
         self.assertEqual(last[0]["style"], 4)
-        self.assertEqual([b["label"] for b in msgs[-1]["components"][0]["components"][-1]["components"]],
+        # The courier buttons follow (CourierButtons below).
+        self.assertEqual([b["label"] for b in msgs[-1]["components"][0]["components"][-1]["components"]][:2],
                          ["View costs", "Unprocess"])
 
     def test_disabled_without_token_or_channel(self):
@@ -120,3 +121,64 @@ class ViewCosts(unittest.TestCase):
         ids = [b["custom_id"] for m in msgs for b in self.buttons(m) if b["custom_id"].startswith("cost:")]
         self.assertEqual(len(ids), 7)
         self.assertEqual(len(msgs), 2)
+
+
+class CourierButtons(unittest.TestCase):
+    """Filex / Expo / Private on the fulfilment post: the courier is picked where the order is packed (2026-12-29)."""
+
+    def buttons(self, msg):
+        return [b for c in msg["components"][0]["components"] if c["type"] == 1 for b in c["components"]]
+
+    def build(self, n, expo="1"):
+        from unittest import mock
+        import os
+        env = {k: v for k, v in os.environ.items() if k != "EXPO_ENABLED"}
+        if expo is not None:
+            env["EXPO_ENABLED"] = expo
+        with mock.patch.dict(os.environ, env, clear=True):
+            return dc.build_messages(raw(n), ["https://cdn/x.png"])
+
+    def test_the_last_row_is_costs_unprocess_and_the_three_couriers(self):
+        msgs = self.build(2)
+        row = msgs[-1]["components"][0]["components"][-1]["components"]
+        self.assertEqual([b["label"] for b in row], ["View costs", "Unprocess", "Filex", "Expo", "Private"])
+        self.assertEqual([b["custom_id"] for b in row[2:]],
+                         ["courier:AM5459:filex", "courier:AM5459:expo", "courier:AM5459:tjr"])
+        self.assertTrue(all(b["style"] == 2 and b["type"] == 2 for b in row[2:]))
+
+    def test_expo_is_hidden_until_expo_is_switched_on(self):
+        for off in (None, "", "0", "false", "no"):
+            row = self.build(2, expo=off)[-1]["components"][0]["components"][-1]["components"]
+            self.assertEqual([b["label"] for b in row], ["View costs", "Unprocess", "Filex", "Private"], repr(off))
+        for on in ("1", "true", "YES", "on"):
+            row = self.build(2, expo=on)[-1]["components"][0]["components"][-1]["components"]
+            self.assertIn("Expo", [b["label"] for b in row], on)
+
+    def test_courier_buttons_are_on_the_last_message_only(self):
+        for n in (6, 7, 9, 13, 14, 25):
+            msgs = self.build(n)
+            for m in msgs[:-1]:
+                self.assertFalse(any(b["custom_id"].startswith("courier:") for b in self.buttons(m)), f"{n} items")
+            self.assertEqual(len([b for b in self.buttons(msgs[-1]) if b["custom_id"].startswith("courier:")]), 3)
+
+    def test_six_and_thirteen_item_orders_stay_within_the_cap(self):
+        for n in (6, 13):
+            msgs = self.build(n)
+            for m in msgs:
+                self.assertLessEqual(dc._count(m["components"]), dc.MAX_COMPONENTS, f"{n} items")
+            # Every item still has its own Enter cost button.
+            ids = [b["custom_id"] for m in msgs for b in self.buttons(m) if b["custom_id"].startswith("cost:")]
+            self.assertEqual(len(ids), n)
+
+    def test_every_size_up_to_thirty_fits(self):
+        for n in range(0, 31):
+            for m in self.build(n):
+                self.assertLessEqual(dc._count(m["components"]), dc.MAX_COMPONENTS, f"{n} items")
+
+    def test_a_long_order_code_is_cut_to_discords_100_chars(self):
+        from unittest import mock
+        import os
+        r = raw(1, order_code="X" * 120)
+        with mock.patch.dict(os.environ, {"EXPO_ENABLED": "1"}):
+            row = dc.build_messages(r, [])[-1]["components"][0]["components"][-1]["components"]
+        self.assertTrue(all(len(b["custom_id"]) <= 100 for b in row))
