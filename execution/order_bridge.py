@@ -1316,29 +1316,45 @@ def _unlock_pages(page_ids_by_ref: dict[str, list[str]], run_id: str | None = No
 
 
 def _refused_tracking(entries: list[tuple[str, str, list[str]]],
-                      orders_by_ref: dict[str, list[dict]] | None, courier: str) -> list[str]:
+                      orders_by_ref: dict[str, list[dict]] | None,
+                      courier: str) -> tuple[list[str], list[str]]:
     """
-    The tracking numbers GRQ OS did not record against their orders.
+    (confirmed_refused, unconfirmed) tracking numbers after a short write.
 
     Found by asking order by order (a read; recording again would raise false
-    refusal flags): an order whose courier or AWB is not this label's was
-    refused. If the orders cannot be asked, every number in the batch comes
-    back - a bought label nobody knows about is the expensive mistake.
+    refusal flags). An order that reads back with another courier or another
+    AWB was refused: that label can be cancelled. An order that cannot be read
+    (not found, or the lookup fails) is unknown - its label may well be
+    recorded, so it is never reported as one to cancel. When nothing can be
+    asked, or every order reads back fine although the count was short, every
+    number in the batch is unconfirmed: a bought label nobody knows about is
+    the expensive mistake, a valid label cancelled by mistake is the other.
     """
+    refused: list[str] = []
+    unknown: list[str] = []
     if orders_by_ref:
-        try:
-            refused: list[str] = []
-            for ref, tn, _ids in entries:
-                for order in orders_by_ref.get(ref) or []:
+        for ref, tn, _ids in entries:
+            verdict = "recorded"
+            for order in orders_by_ref.get(ref) or []:
+                try:
                     row = grqw.label_one(order.get("order_id"))
-                    if row.get("courier") != courier or (row.get("awb") or "") != tn:
-                        refused.append(tn)
-                        break
-            if refused:
-                return refused
-        except Exception as e:  # noqa: BLE001
-            log.warning("could not tell which %s labels GRQ OS refused: %s", courier, e)
-    return [tn for _ref, tn, _ids in entries]
+                except Exception as e:  # noqa: BLE001
+                    log.warning("could not read %s back from GRQ OS: %s", order.get("order_id"), e)
+                    verdict = "unknown"
+                    continue
+                if not row or not row.get("found"):
+                    verdict = "unknown"
+                    continue
+                if row.get("courier") != courier or (row.get("awb") or "") != tn:
+                    verdict = "refused"
+                    break
+            if verdict == "refused":
+                refused.append(tn)
+            elif verdict == "unknown":
+                unknown.append(tn)
+    if not refused and not unknown:
+        unknown = [tn for _ref, tn, _ids in entries]
+    return refused, unknown
 
 
 def _record_tracking(
@@ -1394,12 +1410,17 @@ def _record_tracking(
                         f"⚠️ {len(batch)} {name} label(s) bought but GRQ OS could not record them. "
                         f"Do not re-run /print for these orders. Tracking: {', '.join(written)}")
             elif got < sent:
-                refused = _refused_tracking(entries, orders_by_ref, courier)
-                log.error("%s: GRQ OS wrote %d of %d order(s); refused label(s) %s", name, got, sent, refused)
-                if warnings is not None:
+                refused, unknown = _refused_tracking(entries, orders_by_ref, courier)
+                log.error("%s: GRQ OS wrote %d of %d order(s); refused %s, unconfirmed %s",
+                          name, got, sent, refused, unknown)
+                if warnings is not None and refused:
                     warnings.append(
                         f"⚠️ {len(refused)} {name} label(s) bought but GRQ OS refused them (courier changed?). "
                         f"Cancel them in the {name} portal: {', '.join(refused)}")
+                if warnings is not None and unknown:
+                    warnings.append(
+                        f"⚠️ {len(unknown)} {name} label(s) may not have been recorded — check these in the "
+                        f"{name} portal and the CRM before cancelling anything: {', '.join(unknown)}")
         _unlock_pages(page_ids_by_ref, run_id)   # release anything the courier did not return
         return written
 
@@ -2239,7 +2260,12 @@ def _resolve_one_for_label(order_id: str) -> dict | None:
 
 
 async def cmd_print_one(update, context, order_id: str) -> None:
-    """/print <ORDER_ID> — single-order placement OR label re-fetch."""
+    """
+    /print <ORDER_ID> — single-order placement OR label re-fetch.
+
+    cmd_print holds _PRINT_LOCK around this. Must not be called while holding
+    _PRINT_LOCK (asyncio.Lock is not re-entrant).
+    """
     chat_id = update.effective_chat.id
     bot = context.bot
 

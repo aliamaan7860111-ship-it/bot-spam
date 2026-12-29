@@ -573,13 +573,23 @@ class RefusedLabels(unittest.TestCase):
                                 "Cancel them in the Expo portal: E-AM 1"])
         self.assertEqual(len(docs), 1)   # the PDF still goes: the labels exist
 
-    def test_when_the_orders_cannot_be_asked_every_number_is_listed(self):
+    def test_when_the_orders_cannot_be_asked_they_are_checked_not_cancelled(self):
         def broken(code):
             raise RuntimeError("down")
         sent, *_ = self.run_all(self.board(), record=lambda batch, courier: 0, label_one=broken)
-        warn = [t for t in sent if "refused" in t]
-        self.assertEqual(len(warn), 1)
-        self.assertIn("E-AM 1", warn[0]); self.assertIn("E-AM 2", warn[0])
+        self.assertFalse(any("Cancel them" in t for t in sent), sent)
+        warn = [t for t in sent if "may not have been recorded" in t]
+        self.assertEqual(warn, ["⚠️ 2 Expo label(s) may not have been recorded — check these in the Expo portal "
+                                "and the CRM before cancelling anything: E-AM 1, E-AM 2"])
+
+    def test_an_order_that_cannot_be_found_is_unknown_not_refused(self):
+        rows = {"AM 1": {"found": True, "courier": "filex", "awb": None},   # confirmed refused
+                "AM 2": {"found": False}}                                    # unknown
+        sent, *_ = self.run_all(self.board(), record=lambda batch, courier: 0, label_one=lambda code: rows[code])
+        self.assertIn("⚠️ 1 Expo label(s) bought but GRQ OS refused them (courier changed?). "
+                      "Cancel them in the Expo portal: E-AM 1", sent)
+        self.assertIn("⚠️ 1 Expo label(s) may not have been recorded — check these in the Expo portal "
+                      "and the CRM before cancelling anything: E-AM 2", sent)
 
     def test_a_record_that_never_arrived_is_said_too(self):
         sent, *_ = self.run_all(self.board(), record=lambda batch, courier: None)

@@ -95,3 +95,15 @@ def test_expo_has_a_nightly_reconcile_unit_like_filex():
     assert "filex_reconcile.py --courier expo" in svc and "--status-only" not in svc
     assert "expo_reconcile.log" in svc
     assert "OnCalendar=*-*-* 23:00:00" in timer and "Persistent=true" in timer
+
+
+def test_missing_filex_login_is_an_error_but_expo_only_a_warning(caplog):
+    import logging
+    with mock.patch.object(fr.courier_clients, "configured", return_value=False), \
+         mock.patch.object(fr.courier_clients, "get_client") as gc:
+        with caplog.at_level(logging.WARNING, logger="filex_reconcile"):
+            fr.reconcile_active_orders(courier="filex")
+            fr.reconcile_active_orders(courier="expo")
+    gc.assert_not_called()
+    levels = [(r.levelno, r.getMessage().split(" ")[0]) for r in caplog.records if "not configured" in r.getMessage()]
+    assert levels == [(logging.ERROR, "Filex"), (logging.WARNING, "Expo")]

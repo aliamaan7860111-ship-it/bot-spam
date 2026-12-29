@@ -143,10 +143,13 @@ def alert_stuck_orders(courier: str = "filex"):
 def reconcile_active_orders(cutoff_iso: str | None = None, courier: str = "filex"):
     """Poll the courier for status drift and tell GRQ OS (and Notion, Filex only) when found."""
     if not courier_clients.configured(courier):
-        # No credentials on this box (Expo before switch-on): nothing to ask, and
-        # a client without them would only log a login failure every 5 minutes.
-        log.warning("%s is not configured (username/password/account); skipping the poll.",
-                    courier_clients.label(courier))
+        # No credentials on this box: nothing to ask, and a client without them
+        # would only log a login failure every 5 minutes. Expo before switch-on
+        # is expected (a warning); Filex missing its login is an outage, so it
+        # is an error and error_reporter alerts.
+        level = log.error if courier == "filex" else log.warning
+        level("%s is not configured (username/password/account); skipping the poll.",
+              courier_clients.label(courier))
         return
     if _from_grq_os(courier):
         # GRQ OS bounds this itself: active parcels only, behind the
