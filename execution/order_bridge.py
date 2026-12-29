@@ -99,6 +99,7 @@ from telegram.ext import Application, CommandHandler
 from telegram.error import TimedOut, TelegramError
 
 from filex_client import FilexClient
+import courier_clients  # per-courier API clients: Filex and Expo share one platform
 from filex_payload_builder import build_payload, build_merged_payload, ValidationError, merge_store_key
 
 
@@ -592,6 +593,10 @@ async def notion_poller_loop(bot: Bot):
 ORDER_CUTOFF_DATE_STR = os.getenv("TELEGRAM_ORDER_CUTOFF_DATE", os.getenv("ORDER_CUTOFF_DATE", "2026-02-23T17:23:00+05:00"))
 ORDER_CUTOFF_DATE = datetime.fromisoformat(ORDER_CUTOFF_DATE_STR)
 
+# What the CRM's Discord /print may ask for. Anything else is "all".
+_DISCORD_PRINT_WHATS = ("all", "filex", "expo", "pvt")
+
+
 async def _start_discord_print(lines: list[str], request_text: str) -> tuple[str, dict]:
     """Verify a /print-all request from the CRM and start the run. (status line, body)."""
     import hmac as _hmac
@@ -614,9 +619,9 @@ async def _start_discord_print(lines: list[str], request_text: str) -> tuple[str
     except ValueError:
         req = {}
     by = str(req.get("by") or "someone")[:60]
-    what = "pvt" if req.get("what") == "pvt" else "all"
+    what = req.get("what") if req.get("what") in _DISCORD_PRINT_WHATS else "all"
     asyncio.get_running_loop().create_task(discord_print_all(by, what))
-    log.info("%s started from Discord by %s", "/pvt all" if what == "pvt" else "/print all", by)
+    log.info("%s started from Discord by %s", "/pvt all" if what == "pvt" else f"/print {what}", by)
     return "202 Accepted", {"ok": True, "started": True}
 
 
@@ -1236,10 +1241,13 @@ def _eligible_processed() -> list[dict]:
     "already labelled" means, which is the disagreement that buys a second
     label for a parcel that has one.
     """
+    global _last_board
+    _last_board = {}
     if not LABELS_FROM_GRQ_OS:
         return nc.query_filex_processed()
 
     board = grqw.labelling_board()
+    _last_board = board
     rows = [grqw.to_filex_order(r) for r in (board.get("to_place") or [])]
     for r in (board.get("already_labelled") or []):
         rows.append({
@@ -1247,8 +1255,14 @@ def _eligible_processed() -> list[dict]:
             "page_id":         r.get("order_id"),
             "filex_status":    r.get("delivery_status") or "Label Created",
             "tracking_number": r.get("awb"),
+            "courier":         r.get("courier"),
         })
     return rows
+
+
+# The labelling board _eligible_processed last read. run_print_all takes the
+# no-courier list from it, so the warning and the run share one snapshot.
+_last_board: dict = {}
 
 
 def _private_driver_waiting() -> list[dict]:
@@ -1287,9 +1301,9 @@ def _unlock_pages(page_ids_by_ref: dict[str, list[str]]) -> None:
     """
     Release the claim.
 
-    Called on failure, and again after a successful run: `record_filex_labels`
+    Called on failure, and again after a successful run: `record_courier_labels`
     clears the lock on every order that came back with a tracking number, and
-    this releases whatever Filex quietly did not return. Without it those sit
+    this releases whatever the courier quietly did not return. Without it those sit
     locked out of the next /print all with nothing saying why.
     """
     global _label_run_id
@@ -1307,15 +1321,19 @@ def _record_tracking(
     page_ids_by_ref: dict[str, list[str]],
     tracking_pairs: list[dict],
     orders_by_ref: dict[str, list[dict]] | None = None,
+    courier: str = "filex",
 ) -> list[str]:
     """
     Write the tracking back, to whichever system is the book.
 
     GRQ OS takes the whole batch in one call, by id, because Filex merges a
-    customer's orders onto one shipment and `record_filex_labels` already
+    customer's orders onto one shipment and `record_courier_labels` already
     knows how to spread one tracking number across several orders. It also
     refuses to relabel an order that already has a courier, which is the
-    guard that matters if this is ever run twice.
+    guard that matters if this is ever run twice. `courier` is who bought
+    the labels (filex / expo).
+
+    The Notion path is Filex history only: Notion never held an Expo order.
     """
     if LABELS_FROM_GRQ_OS:
         batch, written = [], []
@@ -1331,11 +1349,12 @@ def _record_tracking(
             written.append(tn)
             if len(ids) > 1:
                 log.info(f"  ↳ Tracking {tn} covers {len(ids)} merged order(s) ({ref})")
-        if batch and not grqw.record_labels(batch):
+        if batch and not grqw.record_labels(batch, courier=courier):
             # The labels are bought. Saying so loudly beats a silent gap
-            # between what Filex thinks and what the team can see.
-            log.error("Filex labels placed but GRQ OS would not record %d shipment(s)", len(batch))
-        _unlock_pages(page_ids_by_ref)   # release anything Filex did not return
+            # between what the courier thinks and what the team can see.
+            log.error("%s labels placed but GRQ OS would not record %d shipment(s)",
+                      courier_clients.label(courier), len(batch))
+        _unlock_pages(page_ids_by_ref)   # release anything the courier did not return
         return written
 
     return _write_tracking_to_notion(page_ids_by_ref, tracking_pairs, orders_by_ref)
@@ -1518,15 +1537,26 @@ def _format_validation_skip_message(
 
 
 def _format_already_labeled_message(rows: list[dict]) -> str:
-    """Build the single Telegram message body for 'already has Filex label' skips."""
-    lines = [
-        f"ℹ️ {len(rows)} order(s) already have a Filex label — verify and tick \"Filex Submitted\":",
-    ]
+    """
+    Build the single Telegram message body for 'already has a label' skips.
+
+    All Filex (and the Notion path, which has no courier): the message it has
+    always been. Any other courier in the list: named, per line when mixed.
+    """
+    couriers = {(r.get("courier") or "filex") for r in rows}
+    if couriers == {"filex"}:
+        lines = [
+            f"ℹ️ {len(rows)} order(s) already have a Filex label — verify and tick \"Filex Submitted\":",
+        ]
+    else:
+        who = courier_clients.label(next(iter(couriers))) if len(couriers) == 1 else "courier"
+        lines = [f"ℹ️ {len(rows)} order(s) already have a {who} label:"]
     for r in rows:
         oid = r.get("order_id", "?")
         status = r.get("filex_status", "?") or "?"
         tn = r.get("tracking_number", "") or "(no tracking)"
-        lines.append(f"  • {oid} — status: {status}, tracking: {tn}")
+        via = f" ({courier_clients.label(r.get('courier') or 'filex')})" if len(couriers) > 1 else ""
+        lines.append(f"  • {oid}{via} — status: {status}, tracking: {tn}")
     return "\n".join(lines)
 
 
@@ -1684,7 +1714,8 @@ async def cmd_pvt_all(update, context):
 
 async def cmd_print(update, context):
     """Dispatch /print:
-       - /print all           → bulk placement
+       - /print all           → bulk placement, every courier
+       - /print filex|expo    → bulk placement, that courier's orders only
        - /print <ORDER_ID>    → single placement / label re-fetch
        - /print               → usage hint
        - /print AM 3030       → joined as 'AM 3030' for the Notion lookup
@@ -1695,11 +1726,16 @@ async def cmd_print(update, context):
         await _safe_send_message(
             context.bot, chat_id,
             "Usage:\n  /print all          — print every Processed order\n"
+            "  /print filex        — print only the Filex orders\n"
+            "  /print expo         — print only the Expo orders\n"
             "  /print <ORDER_ID>   — print one order (e.g. /print AM3030)",
         )
         return
     if len(args) == 1 and args[0].lower() == "all":
         await cmd_print_all(update, context)
+        return
+    if len(args) == 1 and args[0].lower() in ("filex", "expo"):
+        await cmd_print_all(update, context, what=args[0].lower())
         return
     order_id = " ".join(args)
     await cmd_print_one(update, context, order_id)
@@ -1711,10 +1747,11 @@ async def cmd_print(update, context):
 _PRINT_LOCK = asyncio.Lock()
 
 
-async def cmd_print_all(update, context):
+async def cmd_print_all(update, context, what: str = "all"):
     """
-    /print all  — place all eligible Notion orders in Filex, write back
-    tracking info, send the combined airway-bill PDF to the fulfillment group.
+    /print all  — place every eligible order with its courier, write back
+    tracking info, send each courier's airway-bill PDF to the fulfillment group.
+    /print filex | /print expo — the same for that courier's orders only.
     """
     chat_id = update.effective_chat.id
     bot = context.bot
@@ -1725,22 +1762,24 @@ async def cmd_print_all(update, context):
         return
 
     user_id = update.effective_user.id if update.effective_user else "?"
-    log.info("/print all triggered by %s in chat %s", user_id, chat_id)
+    log.info("/print %s triggered by %s in chat %s", what, user_id, chat_id)
     if _PRINT_LOCK.locked():
         await _safe_send_message(bot, chat_id, "⏳ A /print all is already running - wait for its labels.")
         return
     async with _PRINT_LOCK:
-        await run_print_all(bot, chat_id)
+        await run_print_all(bot, chat_id, what=what)
 
 
 async def discord_print_all(by: str, what: str = "all") -> None:
     """
     A label run started from Discord, reporting to #fulfillment.
-      all  /print all - Filex labels (and the private-driver step when on)
-      pvt  /pvt all   - TJR labels for private-driver orders only, no Filex
+      all    /print all   - every courier's labels (and the private-driver step when on)
+      filex  /print filex - Filex orders only
+      expo   /print expo  - Expo orders only
+      pvt    /pvt all     - TJR labels for private-driver orders only, no courier
     """
     sink = discord.ChannelSink()
-    name = "/pvt all" if what == "pvt" else "/print all"
+    name = "/pvt all" if what == "pvt" else ("/print all" if what == "all" else f"/print {what}")
     if _PRINT_LOCK.locked():
         await sink.send_message(None, "⏳ A label run is already going - wait for its labels.")
         return
@@ -1750,7 +1789,7 @@ async def discord_print_all(by: str, what: str = "all") -> None:
             if what == "pvt":
                 await run_pvt_all(sink, 0)
             else:
-                await run_print_all(sink, 0)
+                await run_print_all(sink, 0, what=what)
         except Exception as e:  # noqa: BLE001 - say so in the channel, then alert
             log.error("Discord %s failed", name, exc_info=True)
             await sink.send_message(None, f"⚠️ {name} stopped with an error: {e}")
@@ -1770,30 +1809,75 @@ async def run_pvt_all(bot, chat_id) -> None:
         await _safe_send_message(bot, chat_id, "No new private-driver orders to label.")
 
 
-async def run_print_all(bot, chat_id) -> None:
-    """The print run itself. `bot` is a Telegram bot or discord.ChannelSink."""
+def split_by_courier(rows: list[dict], what: str = "all") -> dict[str, list[dict]]:
+    """
+    Orders to place, grouped by the courier the team picked (0235). Order kept.
+
+    A row with no courier is Filex: the Notion path and anything written
+    before couriers existed only ever meant Filex. `what` is "all" or one
+    courier code; other couriers' rows are left out.
+    """
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        c = r.get("courier") or "filex"
+        if what in ("all", c):
+            out.setdefault(c, []).append(r)
+    return out
+
+
+def _no_courier_codes() -> list[str]:
+    """
+    Processed orders with no courier picked yet (orders_for_labelling.no_courier).
+
+    Read from the board _eligible_processed just fetched, so the list and the
+    rows it printed come from one snapshot. The Notion path has no such list.
+    """
+    return list(_last_board.get("no_courier") or []) if LABELS_FROM_GRQ_OS else []
+
+
+async def run_print_all(bot, chat_id, what: str = "all") -> None:
+    """
+    The print run itself. `bot` is a Telegram bot or discord.ChannelSink.
+
+    `what`: "all" (every courier, plus the private-driver step), or one courier
+    code ("filex" / "expo") to book only that courier's orders. Each courier's
+    orders are merged, placed and recorded on their own, into their own PDF.
+    """
     # 0. Private-driver orders -> TJR own-driver labels (assigned to Subhan), a
-    #    SEPARATE PDF from the Filex flow below (Filex excludes these orders). The
+    #    SEPARATE PDF from the courier flow below (couriers exclude these orders). The
     #    same step is runnable on its own via /pvt all. Failures are never swallowed.
-    if _TJR_AVAILABLE and _TJR_PRINT_ENABLED:
-        await _run_private_driver_labels(bot, chat_id)
-    else:
-        # TJR auto-step off here — just tell the team how many wait (use /pvt all).
-        try:
-            _pd = _private_driver_waiting()
-            if _pd:
-                await _safe_send_message(bot, chat_id, f"ℹ️ {len(_pd)} private-driver order(s) not printed here — use /pvt all.")
-        except Exception as e:
-            log.warning("private-driver skip count failed: %s", e)
+    #    Only for /print all: /print filex|expo is that courier and nothing else.
+    if what == "all":
+        if _TJR_AVAILABLE and _TJR_PRINT_ENABLED:
+            await _run_private_driver_labels(bot, chat_id)
+        else:
+            # TJR auto-step off here — just tell the team how many wait (use /pvt all).
+            try:
+                _pd = _private_driver_waiting()
+                if _pd:
+                    await _safe_send_message(bot, chat_id, f"ℹ️ {len(_pd)} private-driver order(s) not printed here — use /pvt all.")
+            except Exception as e:
+                log.warning("private-driver skip count failed: %s", e)
 
     # 1. Query every Processed order — no checkbox gates.
     eligible = _eligible_processed()
+
+    # Processed with no courier picked: never guessed, listed once so somebody picks one.
+    no_courier = _no_courier_codes()
+    if no_courier:
+        shown = ", ".join(no_courier[:60]) + (f" (+{len(no_courier) - 60} more)" if len(no_courier) > 60 else "")
+        await _safe_send_message(
+            bot, chat_id,
+            "⚠️ No courier picked, not printed (tap Filex/Expo/Private on the order's "
+            "#fulfillment post or set it on the CRM Processed board): " + shown,
+        )
+
     if not eligible:
-        await _safe_send_message(bot, chat_id, "No orders with status Processed.")
+        if not no_courier:
+            await _safe_send_message(bot, chat_id, "No orders with status Processed.")
         return
 
     # 2. Classify each row.
-    skips_by_category: dict[str, list[tuple[str, str]]] = {}
     already_labeled: list[dict] = []
     to_place: list[dict] = []
 
@@ -1802,6 +1886,51 @@ async def run_print_all(bot, chat_id) -> None:
             already_labeled.append(order)
             continue
         to_place.append(order)
+
+    # The already-labelled message goes once per run, not once per courier.
+    # For /print <courier> only that courier's labels are listed.
+    if what != "all":
+        already_labeled = [o for o in already_labeled if (o.get("courier") or "filex") == what]
+    if already_labeled:
+        body = _format_already_labeled_message(already_labeled)
+        await _send_long_message(bot, chat_id, body, "already_labeled.txt")
+
+    groups = split_by_courier(to_place, what)
+    if not groups:
+        if what == "all":
+            await _safe_send_message(bot, chat_id, "No labels generated — all eligible orders were skipped.")
+        else:
+            await _safe_send_message(bot, chat_id, f"No {courier_clients.label(what)} orders to label.")
+        return
+
+    # 3-7, once per courier: merge, build, lock, place, record, PDF.
+    for courier, orders in groups.items():
+        if not courier_clients.configured(courier):
+            await _safe_send_message(
+                bot, chat_id,
+                f"⚠️ {courier_clients.label(courier)} is not set up on the label bot yet - "
+                f"{len(orders)} order(s) not printed.",
+            )
+            continue
+        try:
+            await _place_courier_batch(bot, chat_id, courier, orders)
+        except Exception as e:  # noqa: BLE001 - one courier's crash must not cost the other its labels
+            log.error("/print %s failed", courier, exc_info=True)
+            await _safe_send_message(bot, chat_id, f"⚠️ {courier_clients.label(courier)} labels stopped with an error: {e}")
+            error_reporter.report(f"/print {courier} failed: {e}", error_type="print_courier_failed", exc=e)
+
+
+async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict]) -> None:
+    """
+    Steps 3-7 of a print run for one courier: merge by (phone, store), build
+    the payloads, lock, place, record the tracking, post the PDF.
+
+    Filex and Expo are the same platform, so the payload builder and the
+    client calls are the same; only the client (credentials, base URL), the
+    name the team sees and the PDF filename change.
+    """
+    name = courier_clients.label(courier)
+    skips_by_category: dict[str, list[tuple[str, str]]] = {}
 
     # 3. Group placeable orders by phone for auto-merge.
     from collections import defaultdict
@@ -1870,38 +1999,36 @@ async def run_print_all(bot, chat_id) -> None:
         page_ids_by_ref[payload["ShipperRef"]] = [order["page_id"]]
         orders_by_ref[payload["ShipperRef"]] = [order]
 
-    # 5. Send the two skip messages (single API call each).
+    # 5. Send the skip message (single API call). The already-labelled one
+    #    went once, before the per-courier loop.
     if skips_by_category:
         body = _format_validation_skip_message(skips_by_category)
         await _send_long_message(bot, chat_id, body, "validation_skips.txt")
-    if already_labeled:
-        body = _format_already_labeled_message(already_labeled)
-        await _send_long_message(bot, chat_id, body, "already_labeled.txt")
 
     if not payloads:
-        await _safe_send_message(bot, chat_id, "No labels generated — all eligible orders were skipped.")
+        await _safe_send_message(bot, chat_id, f"No {name} labels generated — all eligible orders were skipped.")
         return
 
     # 6. Lock, place, update.
     _lock_pages(page_ids_by_ref)
-    client = get_filex_client()
+    client = courier_clients.get_client(courier)
     try:
         result = client.place_orders(payloads)
     except Exception as e:
         _unlock_pages(page_ids_by_ref)
-        await _safe_send_message(bot, chat_id, f"⚠️ Filex submission failed: {e}")
-        log.error("filex placebulk failed", exc_info=True)
+        await _safe_send_message(bot, chat_id, f"⚠️ {name} submission failed: {e}")
+        log.error("%s placebulk failed", courier, exc_info=True)
         return
 
     tracking_pairs = result.get("trackingnos", [])
-    tracking_numbers = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref)
+    tracking_numbers = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref, courier=courier)
 
     # 7. Fetch a single combined PDF for all placed shipments and post it
     # with a summary caption (totals + merged groups).
     if not tracking_numbers:
         await _safe_send_message(
             bot, chat_id,
-            "⚠️ Filex returned 'success' but no tracking numbers — verify in Filex portal.",
+            f"⚠️ {name} returned 'success' but no tracking numbers — verify in {name} portal.",
         )
         return
 
@@ -1923,14 +2050,14 @@ async def run_print_all(bot, chat_id) -> None:
     except Exception as e:
         await _safe_send_message(
             bot, chat_id,
-            f"✅ Placed {total_orders} order(s) into {total_shipments} shipment(s), "
+            f"✅ Placed {total_orders} order(s) into {total_shipments} {name} shipment(s), "
             f"but label PDF fetch failed: {e}\n"
             f"Use /print <ID> for each order to retrieve the label.",
         )
-        log.error("filex label pdf fetch failed", exc_info=True)
+        log.error("%s label pdf fetch failed", courier, exc_info=True)
         return
 
-    summary = f"✅ Placed {total_orders} order(s) into {total_shipments} shipment(s). Filex labels attached."
+    summary = f"✅ Placed {total_orders} order(s) into {total_shipments} shipment(s). {name} labels attached."
     if merge_groups:
         merge_block = "\n".join(f"• {g}" for g in merge_groups)
         caption_full = f"{summary}\n\nMerged shipments:\n{merge_block}"
@@ -1947,7 +2074,7 @@ async def run_print_all(bot, chat_id) -> None:
         caption_to_send = caption_full
 
     today = datetime.now().strftime("%Y-%m-%d")
-    filename = f"filex_labels_{today}_{total_shipments}.pdf"
+    filename = f"{courier}_labels_{today}_{total_shipments}.pdf"
     await _safe_send_document(
         bot, chat_id,
         document=pdf_bytes,
@@ -1957,8 +2084,8 @@ async def run_print_all(bot, chat_id) -> None:
     if follow_up:
         await _safe_send_message(bot, chat_id, follow_up)
     log.info(
-        "/print all completed: %d orders, %d shipments, PDF %d bytes, %d merged groups",
-        total_orders, total_shipments, len(pdf_bytes), len(merge_groups),
+        "/print %s completed: %d orders, %d shipments, PDF %d bytes, %d merged groups",
+        courier, total_orders, total_shipments, len(pdf_bytes), len(merge_groups),
     )
 
 
@@ -2003,6 +2130,8 @@ def _resolve_one_for_label(order_id: str) -> dict | None:
         # `refetch` is the only state that means "a label already exists".
         "filex_status":    row.get("delivery_status") or ("Label Created" if row.get("action") == "refetch" else ""),
         "tracking_number": row.get("awb") or "",
+        # The order's courier (labelled, else planned; 0236). Places and refetches go to it.
+        "courier":         row.get("courier") or row.get("planned_courier") or out.get("courier"),
     })
     return out
 
@@ -2038,7 +2167,7 @@ async def cmd_print_one(update, context, order_id: str) -> None:
         )
         return
 
-    # A parcel going to the private driver must not be given a Filex label.
+    # A parcel going to the private driver must not be given a courier label.
     if order.get("action") == "private_driver":
         await _safe_send_message(
             bot, chat_id,
@@ -2046,7 +2175,32 @@ async def cmd_print_one(update, context, order_id: str) -> None:
         )
         return
 
-    client = get_filex_client()
+    # Processed with no courier picked: never guessed.
+    if order.get("action") == "no_courier":
+        await _safe_send_message(
+            bot, chat_id,
+            f"⚠️ {canonical_id} has no courier picked. Tap Filex or Expo on its #fulfillment post "
+            f"or set it on the CRM Processed board, then /print it.",
+        )
+        return
+
+    # The order's courier: Filex and Expo are the same platform, different
+    # accounts. The Notion path has no courier field and only ever meant Filex.
+    courier = order.get("courier") or "filex"
+    name = courier_clients.label(courier)
+    if courier not in courier_clients.codes():
+        await _safe_send_message(
+            bot, chat_id,
+            f"ℹ️ {canonical_id} is with {name}, not a label courier - nothing to print here.",
+        )
+        return
+    if not courier_clients.configured(courier):
+        await _safe_send_message(
+            bot, chat_id,
+            f"⚠️ {name} is not set up on the label bot yet - {canonical_id} not printed.",
+        )
+        return
+    client = courier_clients.get_client(courier)
 
     # 3. Already-labeled branch: re-fetch existing label, no placement.
     filex_status = (order.get("filex_status") or "").strip()
@@ -2055,7 +2209,7 @@ async def cmd_print_one(update, context, order_id: str) -> None:
         if not tn:
             await _safe_send_message(
                 bot, chat_id,
-                f"⚠️ {canonical_id} has FILEX STATUS but no tracking number. Manual investigation needed.",
+                f"⚠️ {canonical_id} has {name.upper()} STATUS but no tracking number. Manual investigation needed.",
             )
             return
         try:
@@ -2072,7 +2226,7 @@ async def cmd_print_one(update, context, order_id: str) -> None:
             bot, chat_id,
             document=pdf_bytes,
             filename=f"{canonical_id.replace(' ', '_')}_{today}.pdf",
-            caption=f"ℹ️ {canonical_id} already has a Filex label. Status: {filex_status}. Tracking: {tn}.",
+            caption=f"ℹ️ {canonical_id} already has a {name} label. Status: {filex_status}. Tracking: {tn}.",
         )
         return
 
@@ -2093,16 +2247,16 @@ async def cmd_print_one(update, context, order_id: str) -> None:
         result = client.place_orders([payload])
     except Exception as e:
         _unlock_pages(page_ids_by_ref)
-        await _safe_send_message(bot, chat_id, f"⚠️ {canonical_id} Filex submission failed: {e}")
+        await _safe_send_message(bot, chat_id, f"⚠️ {canonical_id} {name} submission failed: {e}")
         log.error("/print %s placebulk failed", canonical_id, exc_info=True)
         return
 
     tracking_pairs = result.get("trackingnos", [])
-    written = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref)
+    written = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref, courier=courier)
     if not written:
         await _safe_send_message(
             bot, chat_id,
-            f"⚠️ {canonical_id} placed but Filex returned no tracking number — verify in Filex portal.",
+            f"⚠️ {canonical_id} placed but {name} returned no tracking number — verify in {name} portal.",
         )
         return
 

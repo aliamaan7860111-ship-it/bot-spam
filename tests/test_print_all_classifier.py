@@ -56,7 +56,8 @@ class TestPrintAllClassifier(unittest.IsolatedAsyncioTestCase):
              patch("order_bridge._lock_pages"), \
              patch("order_bridge._unlock_pages"), \
              patch("order_bridge._write_tracking_to_notion", return_value=["TRK001"]), \
-             patch("order_bridge.get_filex_client") as mock_get_client, \
+             patch("order_bridge.courier_clients.get_client") as mock_get_client, \
+             patch("order_bridge.courier_clients.configured", return_value=True), \
              patch("order_bridge._safe_send_message", new=AsyncMock()), \
              patch("order_bridge._safe_send_document", new=AsyncMock()) as mock_doc, \
              patch("order_bridge._send_long_message", new=AsyncMock()) as mock_long:
