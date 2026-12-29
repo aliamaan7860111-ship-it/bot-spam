@@ -1,0 +1,12 @@
+[Unit]
+Description=ExpoExpress 5-minute status polling (stays on as the webhook's safety net)
+After=network.target
+
+[Service]
+Type=oneshot
+User=bilal
+WorkingDirectory=/home/bilal/automation
+EnvironmentFile=/home/bilal/automation/.env
+ExecStart=/home/bilal/automation/venv/bin/python /home/bilal/automation/execution/filex_reconcile.py --status-only --courier expo
+StandardOutput=append:/home/bilal/automation/.tmp/expo_poll.log
+StandardError=append:/home/bilal/automation/.tmp/expo_poll.log
