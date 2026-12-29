@@ -129,14 +129,22 @@ class CourierButtons(unittest.TestCase):
     def buttons(self, msg):
         return [b for c in msg["components"][0]["components"] if c["type"] == 1 for b in c["components"]]
 
-    def build(self, n, expo="1"):
+    def build(self, n, expo="1", buttons="1"):
         from unittest import mock
         import os
-        env = {k: v for k, v in os.environ.items() if k != "EXPO_ENABLED"}
+        env = {k: v for k, v in os.environ.items() if k not in ("EXPO_ENABLED", "COURIER_BUTTONS")}
         if expo is not None:
             env["EXPO_ENABLED"] = expo
+        if buttons is not None:
+            env["COURIER_BUTTONS"] = buttons
         with mock.patch.dict(os.environ, env, clear=True):
             return dc.build_messages(raw(n), ["https://cdn/x.png"])
+
+    def test_no_courier_buttons_unless_switched_on(self):
+        # Expo-only from 2026-12-29: every order goes with Expo, so the post has no picker.
+        for off in (None, "", "0", "false"):
+            row = self.build(2, buttons=off)[-1]["components"][0]["components"][-1]["components"]
+            self.assertEqual([b["label"] for b in row], ["View costs", "Unprocess"], repr(off))
 
     def test_the_last_row_is_costs_unprocess_and_the_three_couriers(self):
         msgs = self.build(2)
@@ -179,6 +187,6 @@ class CourierButtons(unittest.TestCase):
         from unittest import mock
         import os
         r = raw(1, order_code="X" * 120)
-        with mock.patch.dict(os.environ, {"EXPO_ENABLED": "1"}):
+        with mock.patch.dict(os.environ, {"EXPO_ENABLED": "1", "COURIER_BUTTONS": "1"}):
             row = dc.build_messages(r, [])[-1]["components"][0]["components"][-1]["components"]
         self.assertTrue(all(len(b["custom_id"]) <= 100 for b in row))

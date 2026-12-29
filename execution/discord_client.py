@@ -61,6 +61,15 @@ def _expo_enabled() -> bool:
     return os.getenv("EXPO_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _courier_buttons_on() -> bool:
+    """
+    The courier picker on the post. Off by default: from 2026-12-29 every order
+    goes with Expo automatically (orders.planned_courier defaults to 'expo'), so
+    there is nothing to pick. COURIER_BUTTONS=1 brings the picker back.
+    """
+    return os.getenv("COURIER_BUTTONS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _token() -> str:
     return os.getenv("DISCORD_BOT_TOKEN", "").strip()
 
@@ -163,7 +172,8 @@ def build_messages(raw: dict, image_urls: list[str]) -> list[dict]:
                 {"type": 2, "style": 2, "label": "View costs", "custom_id": f"costs:{code}"[:100]},
                 {"type": 2, "style": 4, "label": "Unprocess", "custom_id": f"unprocess:{code}"[:100]},
                 *({"type": 2, "style": 2, "label": label, "custom_id": _courier_id(code, c)}
-                  for c, label in COURIER_BUTTONS if c != "expo" or _expo_enabled()),
+                  for c, label in COURIER_BUTTONS
+                  if _courier_buttons_on() and (c != "expo" or _expo_enabled())),
             ]})
         messages.append({
             "flags": IS_COMPONENTS_V2,
