@@ -40,7 +40,7 @@ class Labels(unittest.TestCase):
         (fn, args), body = self.call({"action": "end", "run_id": "run-1"}, returns=3)
         self.assertEqual((fn, body), ("end_label_run", {"released": 3}))
         (fn, args), body = self.call({"action": "labels", "labels": [{"tracking_no": "T", "order_ids": ["a"]}]}, returns=1)
-        self.assertEqual((fn, args, body), ("record_filex_labels", {"p": [{"tracking_no": "T", "order_ids": ["a"]}]}, {"written": 1}))
+        self.assertEqual((fn, args, body), ("record_courier_labels", {"p_courier": "filex", "p": [{"tracking_no": "T", "order_ids": ["a"]}]}, {"written": 1}))
 
     def test_supersede_leaves_out_what_was_not_given(self):
         (fn, args), body = self.call({"action": "supersede", "order_id": "o", "courier": "tjr"})

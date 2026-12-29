@@ -208,8 +208,12 @@ _LABELS_DIRECT = {
     "end": lambda p: (
         "end_label_run", {"p_run": p.get("run_id")}, lambda d: {"released": d},
     ),
+    # record_courier_labels (0236) replaced record_filex_labels: same
+    # entries, plus which courier bought them. Missing courier = Filex.
     "labels": lambda p: (
-        "record_filex_labels", {"p": p.get("labels")}, lambda d: {"written": d},
+        "record_courier_labels",
+        {"p_courier": _or(p.get("courier"), "filex"), "p": p.get("labels")},
+        lambda d: {"written": d},
     ),
     "supersede": lambda p: (
         "supersede_courier",
@@ -317,12 +321,12 @@ def end_label_run(run_id: str) -> bool:
     return _post("labels", {"action": "end", "run_id": run_id}) is not None
 
 
-def record_labels(labels: list[dict]) -> bool:
+def record_labels(labels: list[dict], courier: str = "filex") -> bool:
     """
-    Tracking came back. Each entry is {tracking_no, order_ids} because Filex
+    Tracking came back. Each entry is {tracking_no, order_ids}: the courier
     merges a customer's orders from one store onto a single shipment.
     """
-    return _post("labels", {"action": "labels", "labels": labels}) is not None
+    return _post("labels", {"action": "labels", "labels": labels, "courier": courier}) is not None
 
 
 def parcels_in_flight(within_days: int = 14, courier: str = "filex") -> list[dict]:
@@ -384,6 +388,8 @@ def to_filex_order(row: dict) -> dict:
         "fulfillment_message_id": row.get("fulfilment_message_id"),
         # Empty means unlabelled, which is what `to_place` already promises.
         "filex_status":      "",
+        # The courier the team picked when processing (0235); /print all groups by it.
+        "courier":           row.get("courier") or row.get("planned_courier") or "filex",
     }
 
 
