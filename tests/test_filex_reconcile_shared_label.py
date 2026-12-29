@@ -21,6 +21,7 @@ class SharedLabel(unittest.TestCase):
              mock.patch.object(fr.grqw, "parcels_in_flight", return_value=rows), \
              mock.patch.object(fr, "_as_notion_shape", side_effect=lambda r: r), \
              mock.patch.object(fr.courier_clients, "get_client", return_value=client), \
+             mock.patch.object(fr.courier_clients, "configured", return_value=True), \
              mock.patch.object(fr.cutover, "write_notion", return_value=False), \
              mock.patch.object(fr, "_tell_grq_os") as tell:
             fr.reconcile_active_orders()

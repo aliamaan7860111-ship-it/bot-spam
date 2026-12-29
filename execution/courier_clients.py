@@ -15,13 +15,11 @@ _CONFIG = {
         "label": "Filex",
         "env": "FILEX",
         "base": "https://filex-shipperapi.dispatchex.com",
-        "tracking": "https://www.filexexpress.ae/track?awb=",
     },
     "expo": {
         "label": "Expo",
         "env": "EXPO",
         "base": "https://Shipperapi.expoexpress.ae",
-        "tracking": "",
     },
 }
 

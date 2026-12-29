@@ -35,19 +35,13 @@ import cutover
 import filex_status_mapper
 import grq_os_ingest
 import grq_os_work as grqw
-import courier_clients
-from filex_client import FilexClient  # noqa: F401 - kept for anything importing it from here
+import courier_clients  # the API client and its FILEX_* / EXPO_* credentials
 
 # Where the list of parcels to ask Filex about comes from. Once Notion stops
 # being written, its list of active shipments stops growing - and a poller
 # whose work list has quietly stopped growing looks exactly like a poller
 # with nothing left to do.
 FILEX_FROM_GRQ_OS = os.getenv("FILEX_FROM_GRQ_OS", "").strip().lower() in ("1", "true", "yes", "on")
-
-FILEX_USERNAME       = os.getenv("FILEX_USERNAME")
-FILEX_PASSWORD       = os.getenv("FILEX_PASSWORD")
-FILEX_ACCOUNT_NUMBER = os.getenv("FILEX_ACCOUNT_NUMBER")
-FILEX_API_BASE       = os.getenv("FILEX_API_BASE", "https://filex-shipperapi.dispatchex.com")
 
 TELEGRAM_BOT_TOKEN  = os.getenv("TELEGRAM_BOT_TOKEN")
 FULFILLMENT_GROUP_ID = os.getenv("TELEGRAM_FULFILLMENT_GROUP_ID")
@@ -148,6 +142,12 @@ def alert_stuck_orders(courier: str = "filex"):
 
 def reconcile_active_orders(cutoff_iso: str | None = None, courier: str = "filex"):
     """Poll the courier for status drift and tell GRQ OS (and Notion, Filex only) when found."""
+    if not courier_clients.configured(courier):
+        # No credentials on this box (Expo before switch-on): nothing to ask, and
+        # a client without them would only log a login failure every 5 minutes.
+        log.warning("%s is not configured (username/password/account); skipping the poll.",
+                    courier_clients.label(courier))
+        return
     if _from_grq_os(courier):
         # GRQ OS bounds this itself: active parcels only, behind the
         # automation line, so the eleven thousand imported tracking numbers

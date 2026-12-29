@@ -35,6 +35,7 @@ def test_expo_run_asks_expo_and_never_touches_notion():
          mock.patch.object(fr.grqw, "parcels_in_flight", return_value=[_row("AM 1", "E1")]) as pif, \
          mock.patch.object(fr, "_as_notion_shape", side_effect=lambda r: r), \
          mock.patch.object(fr.courier_clients, "get_client", return_value=client) as gc, \
+         mock.patch.object(fr.courier_clients, "configured", return_value=True), \
          mock.patch.object(fr.cutover, "write_notion", return_value=True), \
          mock.patch.object(fr.nc, "set_filex_status") as notion_status, \
          mock.patch.object(fr.nc, "update_order_status") as notion_order, \
@@ -69,3 +70,28 @@ def test_main_takes_courier_and_installs_the_reporter_by_name():
     rec.assert_called_once_with(cutoff_iso=None, courier="expo")
     stuck.assert_not_called()
     assert inst.call_args.args[0] == "expo-poll"
+
+
+def test_an_unconfigured_courier_is_not_polled():
+    with mock.patch.object(fr.courier_clients, "configured", return_value=False), \
+         mock.patch.object(fr.courier_clients, "get_client") as gc, \
+         mock.patch.object(fr.grqw, "parcels_in_flight") as pif:
+        fr.reconcile_active_orders(courier="expo")
+    gc.assert_not_called()
+    pif.assert_not_called()
+
+
+def test_the_dead_filex_settings_are_gone():
+    import courier_clients as cc
+    for k in ("FILEX_USERNAME", "FILEX_PASSWORD", "FILEX_ACCOUNT_NUMBER", "FILEX_API_BASE", "FilexClient"):
+        assert not hasattr(fr, k), k
+    assert all("tracking" not in cfg for cfg in cc._CONFIG.values())
+
+
+def test_expo_has_a_nightly_reconcile_unit_like_filex():
+    here = Path(__file__).resolve().parents[1] / "execution"
+    svc = (here / "expo-reconcile.service").read_text()
+    timer = (here / "expo-reconcile.timer").read_text()
+    assert "filex_reconcile.py --courier expo" in svc and "--status-only" not in svc
+    assert "expo_reconcile.log" in svc
+    assert "OnCalendar=*-*-* 23:00:00" in timer and "Persistent=true" in timer
