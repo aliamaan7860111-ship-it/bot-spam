@@ -432,7 +432,9 @@ class OneCourierCrashing(unittest.TestCase):
         with mock.patch.object(ob, "_record_tracking", side_effect=boom), \
              mock.patch.object(ob.error_reporter, "report") as rep:
             sent, docs, recorded, clients, _ = self.run_all(board)
-        self.assertTrue(any("Filex labels stopped with an error: db down" in t for t in sent), sent)
+        # The crash came after placebulk, so the labels exist (review I-3).
+        self.assertTrue(any("Filex labels stopped after the labels were bought" in t and "db down" in t
+                            for t in sent), sent)
         self.assertEqual([d["filename"][:5] for d in docs], ["expo_"])
         rep.assert_called_once()
 
@@ -614,3 +616,30 @@ class RefusedPrintOne(unittest.TestCase):
         asyncio.run(go())
         self.assertIn("⚠️ 1 Expo label(s) bought but GRQ OS refused them (courier changed?). "
                       "Cancel them in the Expo portal: E-AM 1", sent)
+
+
+# ---------------------------------------------------------------------------
+# Review I-3: a crash after the labels were bought says so
+# ---------------------------------------------------------------------------
+
+class CrashAfterBuying(unittest.TestCase):
+    run_all = PerCourierRun.run_all
+
+    def board(self):
+        return {"to_place": [_board_row("AM 1", "expo")], "already_labelled": [], "no_courier": []}
+
+    def test_a_crash_after_placebulk_warns_to_check_the_portal(self):
+        with mock.patch.object(ob, "_record_tracking", side_effect=RuntimeError("db down")), \
+             mock.patch.object(ob.error_reporter, "report"):
+            sent, docs, *_ = self.run_all(self.board())
+        self.assertTrue(any(t.startswith("⚠️ Expo labels stopped after the labels were bought — check the Expo "
+                                         "portal before re-running /print.") for t in sent), sent)
+        self.assertFalse(any("stopped with an error" in t for t in sent), sent)
+
+    def test_a_crash_before_placebulk_is_the_plain_error(self):
+        with mock.patch.object(ob, "build_payload", side_effect=RuntimeError("bad row")), \
+             mock.patch.object(ob.error_reporter, "report"):
+            sent, docs, _rec, clients, _ = self.run_all(self.board())
+        clients["expo"].place_orders.assert_not_called()
+        self.assertTrue(any("Expo labels stopped with an error: bad row" in t for t in sent), sent)
+        self.assertFalse(any("after the labels were bought" in t for t in sent), sent)

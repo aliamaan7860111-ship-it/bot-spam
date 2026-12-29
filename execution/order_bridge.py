@@ -1980,11 +1980,22 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
 
         # 3-7, once per courier: merge, build, place, record, PDF.
         for courier, orders in ready.items():
+            state: dict = {}
             try:
-                await _place_courier_batch(bot, chat_id, courier, orders, run_id=run_ids.get(courier))
+                await _place_courier_batch(bot, chat_id, courier, orders,
+                                           run_id=run_ids.get(courier), state=state)
             except Exception as e:  # noqa: BLE001 - one courier's crash must not cost the other its labels
-                log.error("/print %s failed", courier, exc_info=True)
-                await _safe_send_message(bot, chat_id, f"⚠️ {courier_clients.label(courier)} labels stopped with an error: {e}")
+                log.error("/print %s failed (labels bought: %s)", courier, bool(state.get("placed")), exc_info=True)
+                name = courier_clients.label(courier)
+                if state.get("placed"):
+                    # Bought and paid for, but not (all) recorded: the lock is
+                    # released below, so a blind re-run would buy them again.
+                    await _safe_send_message(
+                        bot, chat_id,
+                        f"⚠️ {name} labels stopped after the labels were bought — check the {name} portal "
+                        f"before re-running /print.\nError: {e}")
+                else:
+                    await _safe_send_message(bot, chat_id, f"⚠️ {name} labels stopped with an error: {e}")
                 error_reporter.report(f"/print {courier} failed: {e}", error_type="print_courier_failed", exc=e)
     finally:
         for courier, run_id in run_ids.items():
@@ -1997,7 +2008,7 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
 
 
 async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
-                               run_id: str | None = None) -> None:
+                               run_id: str | None = None, state: dict | None = None) -> None:
     """
     Steps 3-7 of a print run for one courier: merge by (phone, store), build
     the payloads, place, record the tracking, post the PDF.
@@ -2005,6 +2016,9 @@ async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
     GRQ OS: run_print_all has already locked this courier's orders under
     `run_id`; this never opens another run, and ends only its own. Notion
     (legacy): the "Filex Submitted" checkbox is ticked here, as it always was.
+
+    `state["placed"]` turns True the moment the courier has accepted the
+    batch, so a crash after that point is reported as "labels were bought".
 
     Filex and Expo are the same platform, so the payload builder and the
     client calls are the same; only the client (credentials, base URL), the
@@ -2101,6 +2115,8 @@ async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
         await _safe_send_message(bot, chat_id, f"⚠️ {name} submission failed: {e}")
         log.error("%s placebulk failed", courier, exc_info=True)
         return
+    if state is not None:
+        state["placed"] = True
 
     tracking_pairs = result.get("trackingnos", [])
     notes: list[str] = []
