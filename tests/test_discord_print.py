@@ -184,7 +184,7 @@ def _written(batch):
 
 
 class PerCourierRun(unittest.TestCase):
-    def run_all(self, board, what="all", configured=("filex", "expo"), record=None):
+    def run_all(self, board, what="all", configured=("filex", "expo"), record=None, label_one=None):
         sent, docs, recorded = [], [], []
         self.events = events = []
         clients = {"filex": _fake_client("F", events), "expo": _fake_client("E", events)}
@@ -208,7 +208,7 @@ class PerCourierRun(unittest.TestCase):
                  mock.patch.object(ob.grqw, "record_labels", side_effect=rec), \
                  mock.patch.object(ob.grqw, "begin_label_run", side_effect=begin), \
                  mock.patch.object(ob.grqw, "end_label_run", side_effect=lambda rid: events.append(("end", rid)) or True), \
-                 mock.patch.object(ob.grqw, "label_one", return_value={"found": False}), \
+                 mock.patch.object(ob.grqw, "label_one", side_effect=label_one or (lambda code: {"found": False})), \
                  mock.patch.object(ob, "get_filex_client", side_effect=AssertionError("legacy client used")), \
                  mock.patch.object(ob.courier_clients, "get_client", side_effect=lambda c: clients[c]), \
                  mock.patch.object(ob.courier_clients, "configured", side_effect=lambda c: c in configured), \
@@ -539,3 +539,78 @@ class PrintOneRunId(unittest.TestCase):
         asyncio.run(go())
         self.assertEqual(events[0], ("begin", ["u1"]))
         self.assertIn(("end", "run-9"), events)
+
+
+# ---------------------------------------------------------------------------
+# Review I-2: a refused record is not a success
+# ---------------------------------------------------------------------------
+
+def test_record_labels_returns_the_written_count(monkeypatch):
+    import grq_os_work as grqw
+    monkeypatch.setattr(grqw, "_post", lambda path, payload: {"written": 2})
+    assert grqw.record_labels([{"tracking_no": "T", "order_ids": ["a", "b"]}], courier="expo") == 2
+    monkeypatch.setattr(grqw, "_post", lambda path, payload: None)
+    assert grqw.record_labels([{"tracking_no": "T", "order_ids": ["a"]}]) is None
+
+
+class RefusedLabels(unittest.TestCase):
+    run_all = PerCourierRun.run_all
+
+    def board(self):
+        return {"to_place": [_board_row("AM 1", "expo", oid="u1"), _board_row("AM 2", "expo", oid="u2")],
+                "already_labelled": [], "no_courier": []}
+
+    def test_a_short_write_names_the_labels_to_cancel(self):
+        # AM 1's courier was switched to Filex mid-run: GRQ OS writes AM 2 only.
+        rows = {"AM 1": {"found": True, "courier": "filex", "awb": None},
+                "AM 2": {"found": True, "courier": "expo", "awb": "E-AM 2"}}
+        sent, docs, *_ = self.run_all(self.board(), record=lambda batch, courier: 1,
+                                      label_one=lambda code: rows[code])
+        warn = [t for t in sent if "refused" in t]
+        self.assertEqual(warn, ["⚠️ 1 Expo label(s) bought but GRQ OS refused them (courier changed?). "
+                                "Cancel them in the Expo portal: E-AM 1"])
+        self.assertEqual(len(docs), 1)   # the PDF still goes: the labels exist
+
+    def test_when_the_orders_cannot_be_asked_every_number_is_listed(self):
+        def broken(code):
+            raise RuntimeError("down")
+        sent, *_ = self.run_all(self.board(), record=lambda batch, courier: 0, label_one=broken)
+        warn = [t for t in sent if "refused" in t]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("E-AM 1", warn[0]); self.assertIn("E-AM 2", warn[0])
+
+    def test_a_record_that_never_arrived_is_said_too(self):
+        sent, *_ = self.run_all(self.board(), record=lambda batch, courier: None)
+        warn = [t for t in sent if "could not record" in t]
+        self.assertEqual(len(warn), 1)
+        self.assertIn("2 Expo label(s)", warn[0])
+
+    def test_a_full_write_says_nothing(self):
+        sent, *_ = self.run_all(self.board())
+        self.assertFalse(any("refused" in t or "could not record" in t for t in sent), sent)
+
+
+class RefusedPrintOne(unittest.TestCase):
+    def test_print_one_posts_the_refusal(self):
+        sent = []
+        row = {"found": True, "order_id": "u1", "order_code": "AM 1", "printable": True, "status": "Processed",
+               "action": "place", "courier": "expo", "customer": "Test Customer", "phone": "0501234567",
+               "address": "Villa 1", "city": "Dubai", "total": 100, "total_known": True, "item_qty": "Bag x1"}
+        after = dict(row, courier="filex", awb=None)
+        answers = iter([row, after])
+
+        async def go():
+            update = mock.Mock(effective_chat=mock.Mock(id=ob.FULFILLMENT_GROUP_ID or 0), effective_user=mock.Mock(id=1))
+            with mock.patch.object(ob, "LABELS_FROM_GRQ_OS", True), \
+                 mock.patch.object(ob.grqw, "label_one", side_effect=lambda code: next(answers)), \
+                 mock.patch.object(ob.grqw, "record_labels", return_value=0), \
+                 mock.patch.object(ob.grqw, "begin_label_run", return_value="run-1"), \
+                 mock.patch.object(ob.grqw, "end_label_run"), \
+                 mock.patch.object(ob.courier_clients, "get_client", return_value=_fake_client("E")), \
+                 mock.patch.object(ob.courier_clients, "configured", return_value=True), \
+                 mock.patch.object(ob, "_safe_send_message", new=mock.AsyncMock(side_effect=lambda b, c, t: sent.append(t))), \
+                 mock.patch.object(ob, "_safe_send_document", new=mock.AsyncMock()):
+                await ob.cmd_print_one(update, mock.Mock(bot=mock.Mock()), "AM 1")
+        asyncio.run(go())
+        self.assertIn("⚠️ 1 Expo label(s) bought but GRQ OS refused them (courier changed?). "
+                      "Cancel them in the Expo portal: E-AM 1", sent)

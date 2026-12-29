@@ -321,12 +321,23 @@ def end_label_run(run_id: str) -> bool:
     return _post("labels", {"action": "end", "run_id": run_id}) is not None
 
 
-def record_labels(labels: list[dict], courier: str = "filex") -> bool:
+def record_labels(labels: list[dict], courier: str = "filex") -> int | None:
     """
     Tracking came back. Each entry is {tracking_no, order_ids}: the courier
     merges a customer's orders from one store onto a single shipment.
+
+    Returns how many orders GRQ OS wrote, or None when the call never landed.
+    Fewer than were sent means some were refused (the order already had a
+    courier, or is now planned for another) - the labels are bought anyway,
+    so the caller has to say so.
     """
-    return _post("labels", {"action": "labels", "labels": labels, "courier": courier}) is not None
+    body = _post("labels", {"action": "labels", "labels": labels, "courier": courier})
+    if body is None:
+        return None
+    try:
+        return int(body.get("written") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def parcels_in_flight(within_days: int = 14, courier: str = "filex") -> list[dict]:

@@ -1315,12 +1315,39 @@ def _unlock_pages(page_ids_by_ref: dict[str, list[str]], run_id: str | None = No
             nc.mark_filex_submitted(page_id, False)
 
 
+def _refused_tracking(entries: list[tuple[str, str, list[str]]],
+                      orders_by_ref: dict[str, list[dict]] | None, courier: str) -> list[str]:
+    """
+    The tracking numbers GRQ OS did not record against their orders.
+
+    Found by asking order by order (a read; recording again would raise false
+    refusal flags): an order whose courier or AWB is not this label's was
+    refused. If the orders cannot be asked, every number in the batch comes
+    back - a bought label nobody knows about is the expensive mistake.
+    """
+    if orders_by_ref:
+        try:
+            refused: list[str] = []
+            for ref, tn, _ids in entries:
+                for order in orders_by_ref.get(ref) or []:
+                    row = grqw.label_one(order.get("order_id"))
+                    if row.get("courier") != courier or (row.get("awb") or "") != tn:
+                        refused.append(tn)
+                        break
+            if refused:
+                return refused
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not tell which %s labels GRQ OS refused: %s", courier, e)
+    return [tn for _ref, tn, _ids in entries]
+
+
 def _record_tracking(
     page_ids_by_ref: dict[str, list[str]],
     tracking_pairs: list[dict],
     orders_by_ref: dict[str, list[dict]] | None = None,
     courier: str = "filex",
     run_id: str | None = None,
+    warnings: list[str] | None = None,
 ) -> list[str]:
     """
     Write the tracking back, to whichever system is the book.
@@ -1332,10 +1359,16 @@ def _record_tracking(
     guard that matters if this is ever run twice. `courier` is who bought
     the labels (filex / expo); `run_id` is the GRQ OS lock to end afterwards.
 
+    A refusal is not a success: the labels are bought either way. When GRQ OS
+    writes fewer orders than were sent (or the call never lands), the message
+    for the channel is appended to `warnings`, with the numbers to cancel; the
+    caller posts it.
+
     The Notion path is Filex history only: Notion never held an Expo order.
     """
     if LABELS_FROM_GRQ_OS:
-        batch, written = [], []
+        name = courier_clients.label(courier)
+        batch, written, entries = [], [], []
         for entry in tracking_pairs:
             ref, tn = entry.get("barcode"), entry.get("tracking_no")
             ids = [i for i in page_ids_by_ref.get(ref, []) if i]
@@ -1345,14 +1378,28 @@ def _record_tracking(
             if not tn:
                 continue
             batch.append({"tracking_no": tn, "order_ids": ids})
+            entries.append((ref, tn, ids))
             written.append(tn)
             if len(ids) > 1:
                 log.info(f"  ↳ Tracking {tn} covers {len(ids)} merged order(s) ({ref})")
-        if batch and not grqw.record_labels(batch, courier=courier):
-            # The labels are bought. Saying so loudly beats a silent gap
-            # between what the courier thinks and what the team can see.
-            log.error("%s labels placed but GRQ OS would not record %d shipment(s)",
-                      courier_clients.label(courier), len(batch))
+        if batch:
+            sent = sum(len(ids) for _ref, _tn, ids in entries)
+            got = grqw.record_labels(batch, courier=courier)
+            if got is None:
+                # The labels are bought. Saying so loudly beats a silent gap
+                # between what the courier thinks and what the team can see.
+                log.error("%s labels placed but GRQ OS would not record %d shipment(s)", name, len(batch))
+                if warnings is not None:
+                    warnings.append(
+                        f"⚠️ {len(batch)} {name} label(s) bought but GRQ OS could not record them. "
+                        f"Do not re-run /print for these orders. Tracking: {', '.join(written)}")
+            elif got < sent:
+                refused = _refused_tracking(entries, orders_by_ref, courier)
+                log.error("%s: GRQ OS wrote %d of %d order(s); refused label(s) %s", name, got, sent, refused)
+                if warnings is not None:
+                    warnings.append(
+                        f"⚠️ {len(refused)} {name} label(s) bought but GRQ OS refused them (courier changed?). "
+                        f"Cancel them in the {name} portal: {', '.join(refused)}")
         _unlock_pages(page_ids_by_ref, run_id)   # release anything the courier did not return
         return written
 
@@ -2056,8 +2103,11 @@ async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
         return
 
     tracking_pairs = result.get("trackingnos", [])
+    notes: list[str] = []
     tracking_numbers = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref,
-                                        courier=courier, run_id=run_id)
+                                        courier=courier, run_id=run_id, warnings=notes)
+    for note in notes:
+        await _safe_send_message(bot, chat_id, note)
 
     # 7. Fetch a single combined PDF for all placed shipments and post it
     # with a summary caption (totals + merged groups).
@@ -2289,11 +2339,14 @@ async def cmd_print_one(update, context, order_id: str) -> None:
             return
 
         tracking_pairs = result.get("trackingnos", [])
+        notes: list[str] = []
         written = _record_tracking(page_ids_by_ref, tracking_pairs, orders_by_ref,
-                                   courier=courier, run_id=run_id)
+                                   courier=courier, run_id=run_id, warnings=notes)
     finally:
         if run_id:          # GRQ OS only; harmless if _record_tracking already ended it
             grqw.end_label_run(run_id)
+    for note in notes:
+        await _safe_send_message(bot, chat_id, note)
     if not written:
         await _safe_send_message(
             bot, chat_id,
