@@ -520,7 +520,9 @@ STORE_ENV_SUFFIX = {
     # "SQ": "SAQR",
     "AW": "AMARAWATCHES",
     "WG": "WRISTGALLERY",
-    "JW": "JEWARA",
+    # Jewara (zft5jj-0u) RETIRED 2026-12-31: the store answers 401 Unauthorized since
+    # 2026-12-24 (972 error alerts in a week). Re-add with a fresh token if it comes back.
+    # "JW": "JEWARA",
     "AD": "ALDANA",
     "DL": "DALAL"
 }
