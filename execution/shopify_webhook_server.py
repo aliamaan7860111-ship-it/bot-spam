@@ -515,7 +515,9 @@ STORE_ENV_SUFFIX = {
     "VS": "VIRESTA",
     # "DX": "DIWAN",
     "VL": "VELIX",
-    "SQ": "SAQR",
+    # Saqr (jagi40-rc) RETIRED 2026-12-31: the store answers 402 Payment Required since
+    # 2026-12-24 (972 error alerts in a week). Re-add only if the store is reactivated.
+    # "SQ": "SAQR",
     "AW": "AMARAWATCHES",
     "WG": "WRISTGALLERY",
     "JW": "JEWARA",
