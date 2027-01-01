@@ -12,6 +12,42 @@ from pypdf import PdfReader, PdfWriter
 log = logging.getLogger("filex_client")
 
 
+def keep_top_copy(pdf: bytes) -> bytes:
+    """
+    One label per page: crop every page to its top half.
+
+    Expo's GetAirWayBill prints each shipment twice on one A4 page, the same label top and bottom with a dashed
+    cut line in the middle. The top copy sits wholly above the middle (checked on Expo's first real run,
+    2027-01-01), so the crop loses nothing the packing team uses. Page order and count are unchanged.
+    """
+    reader = PdfReader(io.BytesIO(pdf))
+    writer = PdfWriter()
+    for page in reader.pages:
+        box = page.mediabox
+        left, bottom, right, top = float(box.left), float(box.bottom), float(box.right), float(box.top)
+        # A little above the middle, so the dashed cut line (just above the middle) is left out too.
+        mid = bottom + (top - bottom) * 0.53
+        for b in (page.mediabox, page.cropbox):
+            b.lower_left = (left, mid)
+            b.upper_right = (right, top)
+        writer.add_page(page)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def merge_pdfs(*pdfs: bytes) -> bytes:
+    """The pages of each PDF in turn, as one PDF (empty inputs are skipped)."""
+    writer = PdfWriter()
+    for pdf in pdfs:
+        if pdf:
+            for page in PdfReader(io.BytesIO(pdf)).pages:
+                writer.add_page(page)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
 def parse_pieces(item_qty_field: str | None) -> int:
     """
     Parse the Notion 'ITEM | QTY' field into a NumberOfPieces total.
@@ -56,11 +92,14 @@ class FilexClient:
 
     TOKEN_TTL_SECONDS = 23 * 60 * 60  # 23 hours
 
-    def __init__(self, username: str, password: str, account: str, api_base: str):
+    def __init__(self, username: str, password: str, account: str, api_base: str, top_copy_only: bool = False):
         self.username = username
         self.password = password
         self.account = account
         self.api_base = api_base.rstrip("/")
+        # Expo prints two copies of one shipment's label per A4 page (top and bottom, a dashed cut line between);
+        # the packing team wants one label per page (operator, 2027-01-01): keep the top copy.
+        self.top_copy_only = top_copy_only
         self._token: str | None = None
         self._token_obtained_at: float = 0.0
 
@@ -213,7 +252,8 @@ class FilexClient:
             r = requests.get(url, headers=self._auth_headers(), timeout=180)
         r.raise_for_status()
         log.info("Filex label PDF fetched for %d tracking number(s)", len(tracking_numbers))
-        return self._strip_empty_pages(r.content)
+        pdf = self._strip_empty_pages(r.content)
+        return keep_top_copy(pdf) if self.top_copy_only else pdf
 
     @staticmethod
     def _strip_empty_pages(raw_pdf: bytes) -> bytes:

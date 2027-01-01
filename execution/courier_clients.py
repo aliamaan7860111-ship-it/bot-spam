@@ -20,6 +20,8 @@ _CONFIG = {
         "label": "Expo",
         "env": "EXPO",
         "base": "https://Shipperapi.expoexpress.ae",
+        # Two copies of each label per A4 page; the team prints one per page (2027-01-01).
+        "top_copy_only": True,
     },
 }
 
@@ -46,6 +48,7 @@ def get_client(code: str) -> FilexClient:
             os.getenv(f"{p}_PASSWORD"),
             os.getenv(f"{p}_ACCOUNT_NUMBER"),
             os.getenv(f"{p}_API_BASE", cfg["base"]),
+            top_copy_only=cfg.get("top_copy_only", False),
         )
     return _clients[code]
 

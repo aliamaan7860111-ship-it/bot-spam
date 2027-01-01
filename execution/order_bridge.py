@@ -98,7 +98,7 @@ from telegram import Bot
 from telegram.ext import Application, CommandHandler
 from telegram.error import TimedOut, TelegramError
 
-from filex_client import FilexClient
+from filex_client import FilexClient, merge_pdfs
 import courier_clients  # per-courier API clients: Filex and Expo share one platform
 from filex_payload_builder import build_payload, build_merged_payload, ValidationError, merge_store_key
 
@@ -1603,28 +1603,89 @@ def _format_validation_skip_message(
     return "\n".join(lines).rstrip()
 
 
-def _format_already_labeled_message(rows: list[dict]) -> str:
+def _format_already_labeled_message(rows: list[dict], reprinted: dict[str, list[dict]] | None = None) -> str:
     """
     Build the single Telegram message body for 'already has a label' skips.
 
     All Filex (and the Notion path, which has no courier): the message it has
     always been. Any other courier in the list: named, per line when mixed.
+    `reprinted`: the rows whose label is printed again at the end of tonight's PDF
+    (_reprints_by_courier); the header and each of their lines say so.
     """
+    again = {id(r) for rs in (reprinted or {}).values() for r in rs}
     couriers = {(r.get("courier") or "filex") for r in rows}
-    if couriers == {"filex"}:
+    who = courier_clients.label(next(iter(couriers))) if len(couriers) == 1 else "courier"
+    if again and len(again) == len(rows):
+        lines = [f"ℹ️ {len(rows)} order(s) already have a {who} label from an earlier run (not shipped yet) — "
+                 f"printed again at the end of tonight's {who} PDF:"]
+    elif again:
+        lines = [f"ℹ️ {len(rows)} order(s) already have a {who} label from an earlier run; "
+                 f"{len(again)} printed again at the end of tonight's PDF:"]
+    elif couriers == {"filex"}:
         lines = [
             f"ℹ️ {len(rows)} order(s) already have a Filex label — verify and tick \"Filex Submitted\":",
         ]
     else:
-        who = courier_clients.label(next(iter(couriers))) if len(couriers) == 1 else "courier"
         lines = [f"ℹ️ {len(rows)} order(s) already have a {who} label:"]
     for r in rows:
         oid = r.get("order_id", "?")
         status = r.get("filex_status", "?") or "?"
         tn = r.get("tracking_number", "") or "(no tracking)"
         via = f" ({courier_clients.label(r.get('courier') or 'filex')})" if len(couriers) > 1 else ""
-        lines.append(f"  • {oid}{via} — status: {status}, tracking: {tn}")
+        mark = " 🔁 in the PDF" if id(r) in again else ""
+        lines.append(f"  • {oid}{via} — status: {status}, tracking: {tn}{mark}")
     return "\n".join(lines)
+
+
+def _reprints_by_courier(rows: list[dict]) -> dict[str, list[dict]]:
+    """
+    Already-labelled rows whose label can be fetched again, by courier: a tracking number and a courier set up on
+    this bot. The rest stay in the message only.
+    """
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        courier = r.get("courier") or "filex"
+        if (r.get("tracking_number") or "").strip() and courier_clients.configured(courier):
+            out.setdefault(courier, []).append(r)
+    return out
+
+
+def _reprint_tns(rows: list[dict], skip: set[str] | frozenset = frozenset()) -> list[str]:
+    """The rows' tracking numbers once each (merged orders share one), in board order, minus `skip`."""
+    seen: list[str] = []
+    for r in rows:
+        tn = (r.get("tracking_number") or "").strip()
+        if tn and tn not in seen and tn not in skip:
+            seen.append(tn)
+    return seen
+
+
+def _reprint_line(rows: list[dict], name: str) -> str:
+    """The caption line for earlier labels printed again: how many and which orders (at most 40 named)."""
+    codes = [r.get("order_id", "?") for r in rows]
+    shown = ", ".join(codes[:40]) + (f" (+{len(codes) - 40} more)" if len(codes) > 40 else "")
+    return f"🔁 + {len(codes)} {name} label(s) from an earlier run, not shipped yet, at the end: {shown}"
+
+
+async def _send_reprint_pdf(bot, chat_id: int, courier: str, rows: list[dict]) -> None:
+    """Earlier labels on their own PDF: a courier with nothing new tonight, or a batch that could not include them."""
+    name = courier_clients.label(courier)
+    tns = _reprint_tns(rows)
+    if not tns:
+        return
+    try:
+        pdf = courier_clients.get_client(courier).get_label_pdf(tns)
+    except Exception as e:  # noqa: BLE001 - tell the team and carry on with the rest of the run
+        log.error("%s reprint fetch failed", courier, exc_info=True)
+        await _safe_send_message(
+            bot, chat_id,
+            f"⚠️ Could not fetch {len(tns)} earlier {name} label(s): {e}\nUse /print <ID> for each order.")
+        return
+    today = datetime.now().strftime("%Y-%m-%d")
+    await _safe_send_document(
+        bot, chat_id, document=pdf, filename=f"{courier}_labels_again_{today}_{len(tns)}.pdf",
+        caption=_reprint_line(rows, name)[:1024])
+    log.info("/print %s: %d earlier label(s) printed again on their own PDF", courier, len(tns))
 
 
 async def _send_long_message(bot, chat_id: int, body: str, fallback_filename: str) -> None:
@@ -1965,12 +2026,19 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
     # For /print <courier> only that courier's labels are listed.
     if what != "all":
         already_labeled = [o for o in already_labeled if (o.get("courier") or "filex") == what]
+    # Labels made in an earlier run and not handed over yet are printed again at the end of that courier's PDF
+    # (operator, 2027-01-01), so the packing team prints the whole night from one file.
+    reprints = _reprints_by_courier(already_labeled)
     if already_labeled:
-        body = _format_already_labeled_message(already_labeled)
+        body = _format_already_labeled_message(already_labeled, reprinted=reprints)
         await _send_long_message(bot, chat_id, body, "already_labeled.txt")
 
     groups = split_by_courier(to_place, what)
     if not groups:
+        if reprints:
+            for courier, rows in reprints.items():
+                await _send_reprint_pdf(bot, chat_id, courier, rows)
+            return
         if what == "all":
             await _safe_send_message(bot, chat_id, "No labels generated — all eligible orders were skipped.")
         else:
@@ -2004,7 +2072,8 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
             state: dict = {}
             try:
                 await _place_courier_batch(bot, chat_id, courier, orders,
-                                           run_id=run_ids.get(courier), state=state)
+                                           run_id=run_ids.get(courier), state=state,
+                                           reprint=reprints.get(courier))
             except Exception as e:  # noqa: BLE001 - one courier's crash must not cost the other its labels
                 log.error("/print %s failed (labels bought: %s)", courier, bool(state.get("placed")), exc_info=True)
                 name = courier_clients.label(courier)
@@ -2018,6 +2087,14 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
                 else:
                     await _safe_send_message(bot, chat_id, f"⚠️ {name} labels stopped with an error: {e}")
                 error_reporter.report(f"/print {courier} failed: {e}", error_type="print_courier_failed", exc=e)
+            # Earlier labels that did not make it into that PDF (the batch stopped early, or their fetch failed)
+            # still go out, on their own.
+            if reprints.get(courier) and not state.get("reprinted"):
+                await _send_reprint_pdf(bot, chat_id, courier, reprints[courier])
+        # A courier with earlier labels but nothing new tonight: their own PDF.
+        for courier, rows in reprints.items():
+            if courier not in ready:
+                await _send_reprint_pdf(bot, chat_id, courier, rows)
     finally:
         for courier, run_id in run_ids.items():
             if not run_id:
@@ -2029,10 +2106,16 @@ async def run_print_all(bot, chat_id, what: str = "all") -> None:
 
 
 async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
-                               run_id: str | None = None, state: dict | None = None) -> None:
+                               run_id: str | None = None, state: dict | None = None,
+                               reprint: list[dict] | None = None) -> None:
     """
     Steps 3-7 of a print run for one courier: merge by (phone, store), build
     the payloads, place, record the tracking, post the PDF.
+
+    `reprint`: this courier's orders labelled in an earlier run and not shipped
+    yet; their labels are fetched on their own and added at the END of the PDF,
+    named in the caption, and `state["reprinted"]` turns True. If that fetch
+    fails the new labels still go out and the caller sends the earlier ones apart.
 
     GRQ OS: run_print_all has already locked this courier's orders under
     `run_id`; this never opens another run, and ends only its own. Notion
@@ -2181,6 +2264,22 @@ async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
         return
 
     summary = f"✅ Placed {total_orders} order(s) into {total_shipments} shipment(s). {name} labels attached."
+
+    # Earlier labels (made in a previous run, not shipped yet) go at the END of the same PDF, fetched on their own
+    # so a bad old tracking number can never cost tonight's new labels.
+    extra = 0
+    if reprint:
+        tns = _reprint_tns(reprint, skip=set(tracking_numbers))
+        try:
+            if tns:
+                pdf_bytes = merge_pdfs(pdf_bytes, client.get_label_pdf(tns))
+                extra = len(tns)
+                summary = f"{summary}\n{_reprint_line(reprint, name)}"
+            if state is not None:
+                state["reprinted"] = True
+        except Exception:  # noqa: BLE001 - the caller sends them on their own instead
+            log.warning("%s: could not add %d earlier label(s) to the PDF", courier, len(tns), exc_info=True)
+
     if merge_groups:
         merge_block = "\n".join(f"• {g}" for g in merge_groups)
         caption_full = f"{summary}\n\nMerged shipments:\n{merge_block}"
@@ -2191,13 +2290,13 @@ async def _place_courier_batch(bot, chat_id, courier: str, to_place: list[dict],
     # caption and post the merged-groups list as a separate follow-up message.
     follow_up: str | None = None
     if len(caption_full) > 1024:
-        caption_to_send = summary
-        follow_up = "Merged shipments:\n" + "\n".join(f"• {g}" for g in merge_groups)
+        caption_to_send = summary[:1024]
+        follow_up = "Merged shipments:\n" + "\n".join(f"• {g}" for g in merge_groups) if merge_groups else None
     else:
         caption_to_send = caption_full
 
     today = datetime.now().strftime("%Y-%m-%d")
-    filename = f"{courier}_labels_{today}_{total_shipments}.pdf"
+    filename = f"{courier}_labels_{today}_{total_shipments + extra}.pdf"
     await _safe_send_document(
         bot, chat_id,
         document=pdf_bytes,
